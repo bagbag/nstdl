@@ -93,7 +93,6 @@ in
         cat = "bat";
         lg = "lazygit";
       };
-      environmentVariables.EDITOR = "micro";
       extraEnv = ''
         if ($env.GHOSTTY_RESOURCES_DIR? | is-not-empty) {
           $env.NU_VENDOR_AUTOLOAD_DIRS = (
