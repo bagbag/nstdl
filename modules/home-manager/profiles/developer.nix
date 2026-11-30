@@ -88,6 +88,7 @@ in
 
     nushell = {
       enable = true;
+      loadSessionVariables = true;
       shellAliases = {
         cat = "bat";
         lg = "lazygit";

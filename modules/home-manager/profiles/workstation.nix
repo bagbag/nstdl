@@ -19,7 +19,7 @@ in
 {
   programs.ghostty = {
     enable = true;
-    package = if pkgs.stdenv.isLinux then pkgs.ghostty else null;
+    package = if pkgs.stdenv.hostPlatform.isLinux then pkgs.ghostty else null;
     enableBashIntegration = true;
     enableZshIntegration = true;
     settings = {
@@ -43,19 +43,19 @@ in
         "ssh-terminfo"
       ];
     }
-    // lib.optionalAttrs pkgs.stdenv.isDarwin {
+    // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
       command = "/bin/zsh -l";
       macos-option-as-alt = "left";
       macos-titlebar-style = "tabs";
       quit-after-last-window-closed = true;
     }
-    // lib.optionalAttrs pkgs.stdenv.isLinux {
+    // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       command = "${pkgs.zsh}/bin/zsh --login";
       gtk-single-instance = false;
     };
   };
 
-  dconf.settings = lib.mkIf pkgs.stdenv.isLinux {
+  dconf.settings = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     "org/gnome/desktop/interface" = {
       color-scheme = "prefer-dark";
       clock-show-weekday = true;

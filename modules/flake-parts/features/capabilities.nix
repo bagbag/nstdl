@@ -149,13 +149,13 @@ in
         ];
       };
       messaging = { pkgs, ... }: {
-        home.packages = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.signal-desktop ];
+        home.packages = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.signal-desktop ];
       };
       syncthing = { lib, pkgs, ... }: {
         services.syncthing = {
           enable = true;
-          overrideDevices = lib.mkIf pkgs.stdenv.isDarwin false;
-          overrideFolders = lib.mkIf pkgs.stdenv.isDarwin false;
+          overrideDevices = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin false;
+          overrideFolders = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin false;
         };
       };
       gnome-extras = { pkgs, ... }: {
@@ -180,11 +180,11 @@ in
           home.packages = [
             pkgs.beads
           ]
-          ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             pkgs.codex
             pkgs.claude-code
           ];
-          home.sessionPath = lib.optionals pkgs.stdenv.isDarwin [ "/opt/homebrew/bin" ];
+          home.sessionPath = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "/opt/homebrew/bin" ];
           # Codex runs each command as `zsh -lc` and offers no shell setting;
           # agents write bash, so split words, keep unmatched globs and leave
           # `=word` literal as bash does. Drop once Codex can select its shell.
@@ -229,7 +229,7 @@ in
           with pkgs;
           fullStackTools pkgs
           ++ [ postgresql_18 ]
-          ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ dbeaver-bin ];
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ dbeaver-bin ];
       };
     };
   };

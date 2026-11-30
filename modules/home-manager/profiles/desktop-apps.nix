@@ -1,10 +1,10 @@
 { lib, pkgs, ... }:
 {
-  home.sessionVariables = lib.mkIf pkgs.stdenv.isLinux {
+  home.sessionVariables = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     NIXOS_OZONE_WL = "1";
   };
 
-  programs.chromium = lib.mkIf pkgs.stdenv.isLinux {
+  programs.chromium = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     enable = true;
     package = pkgs.ungoogled-chromium;
     extensions = [
@@ -18,7 +18,7 @@
     package = pkgs.mpv.override {
       scripts = with pkgs.mpvScripts; [ uosc ];
       mpv-unwrapped = pkgs.mpv-unwrapped.override {
-        waylandSupport = pkgs.stdenv.isLinux;
+        waylandSupport = pkgs.stdenv.hostPlatform.isLinux;
       };
     };
     config = {
@@ -27,7 +27,7 @@
     };
   };
 
-  services.flatpak = lib.mkIf pkgs.stdenv.isLinux {
+  services.flatpak = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     enable = true;
     packages = [ "com.spotify.Client" ];
     update.auto = {

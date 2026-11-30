@@ -11,7 +11,7 @@ let
   # pnpm reads auth.ini separately from config.yaml, so owning it does not
   # conflict with a managed config.yaml or .npmrc. pnpm prefers
   # $XDG_CONFIG_HOME/pnpm over its platform default.
-  useXdg = pkgs.stdenv.isLinux || config.xdg.enable;
+  useXdg = pkgs.stdenv.hostPlatform.isLinux || config.xdg.enable;
 
   # The trailing slash is significant: pnpm never matches a key without it.
   key =
@@ -77,7 +77,7 @@ in
     };
     # Always on Darwin: it replaces a token copy written there before
     # tokenHelper, even once pnpm reads the XDG file instead.
-    home.file."Library/Preferences/pnpm/auth.ini" = lib.mkIf pkgs.stdenv.isDarwin {
+    home.file."Library/Preferences/pnpm/auth.ini" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       inherit text;
       force = true;
     };
