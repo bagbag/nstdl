@@ -413,9 +413,10 @@ darwin_distributed_builds="$(nix eval "${override[@]}" --json "${fixture}#darwin
 darwin_builder_substitutes="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.nix.settings.builders-use-substitutes")"
 darwin_builder_zram="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.nix.linux-builder.package.nixosConfig.zramSwap.enable")"
 darwin_taps="$(nix eval "${override[@]}" --json --apply 'taps: builtins.map (tap: tap.name) taps' "${fixture}#darwinConfigurations.test-darwin.config.homebrew.taps")"
+darwin_mas_xcode="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.homebrew.masApps.Xcode")"
 [[ "${darwin_casks}" == *'"signal"'* ]]
 [[ "${darwin_home_packages}" == *'imagemagick-'* ]]
-[[ "${darwin_podman_packages}" == *'"cocoapods-'* && "${darwin_brews}" == *'"getsentry/xcodebuildmcp/mobilebuildmcp"'* && "${darwin_brews}" == *'"cameroncooke/axe/axe"'* && "${darwin_taps}" == *'"getsentry/xcodebuildmcp"'* && "${darwin_taps}" == *'"cameroncooke/axe"'* ]]
+[[ "${darwin_podman_packages}" == *'"cocoapods-'* && "${darwin_brews}" == *'"getsentry/xcodebuildmcp/mobilebuildmcp"'* && "${darwin_brews}" == *'"cameroncooke/axe/axe"'* && "${darwin_taps}" == *'"getsentry/xcodebuildmcp"'* && "${darwin_taps}" == *'"cameroncooke/axe"'* && "${darwin_mas_xcode}" == "497799835" ]]
 for cask in coteditor firefox@developer-edition keka keepassxc linearmouse rustdesk spotify visual-studio-code whatsapp; do
   [[ "${darwin_casks}" == *"\"${cask}\""* ]]
 done

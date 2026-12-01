@@ -458,8 +458,9 @@ adds its own with
   Homebrew casks on Darwin.
   `apple-development` (Darwin hosts only) installs CocoaPods through Nix, and
   MobileBuildMCP (formerly XcodeBuildMCP) and the AXe simulator CLI as Homebrew
-  formulae from their taps. Selecting a host feature on the platform that lacks
-  it fails evaluation with an error naming the platform it is available on.
+  formulae from their taps, and Xcode from the Mac App Store. Selecting a host
+  feature on the platform that lacks it fails evaluation with an error naming
+  the platform it is available on.
   `qui` runs the qBittorrent web UI with systemd on NixOS and launchd on
   Darwin.
   `full-stack-developer` supplies JavaScript, Python, native, and database
