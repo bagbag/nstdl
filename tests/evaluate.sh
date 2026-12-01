@@ -232,6 +232,22 @@ check_invalid_host "nstdl standard storage is supported only for NixOS hosts" "
     }).darwinConfigurations.invalid.config.system.primaryUser
 "
 
+check_invalid_host "feature 'apple-development' is only available on darwin hosts, not nixos" "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+    (flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.hosts.invalid = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        systemStateVersion = \"25.11\";
+        features = [ \"apple-development\" ];
+      };
+    }).nixosConfigurations.invalid.config.networking.hostName
+"
+
 check_invalid_host "nstdl static networking is supported only for NixOS hosts" "
   let
     flake = builtins.getFlake \"path:${repo_dir}\";
@@ -396,8 +412,10 @@ darwin_linux_builder_package="$(nix eval "${override[@]}" --raw "${fixture}#darw
 darwin_distributed_builds="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.nix.distributedBuilds")"
 darwin_builder_substitutes="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.nix.settings.builders-use-substitutes")"
 darwin_builder_zram="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigurations.test-darwin.config.nix.linux-builder.package.nixosConfig.zramSwap.enable")"
+darwin_taps="$(nix eval "${override[@]}" --json --apply 'taps: builtins.map (tap: tap.name) taps' "${fixture}#darwinConfigurations.test-darwin.config.homebrew.taps")"
 [[ "${darwin_casks}" == *'"signal"'* ]]
 [[ "${darwin_home_packages}" == *'imagemagick-'* ]]
+[[ "${darwin_podman_packages}" == *'"cocoapods-'* && "${darwin_brews}" == *'"getsentry/xcodebuildmcp/mobilebuildmcp"'* && "${darwin_brews}" == *'"cameroncooke/axe/axe"'* && "${darwin_taps}" == *'"getsentry/xcodebuildmcp"'* && "${darwin_taps}" == *'"cameroncooke/axe"'* ]]
 for cask in coteditor firefox@developer-edition keka keepassxc linearmouse rustdesk spotify visual-studio-code whatsapp; do
   [[ "${darwin_casks}" == *"\"${cask}\""* ]]
 done

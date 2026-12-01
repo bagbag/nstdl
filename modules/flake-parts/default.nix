@@ -13,12 +13,20 @@ let
   inherit (lib) mkOption types;
   flakeConfig = config;
 
+  # kind: "nixos", "darwin" or "home". A host profile defined only for the other host platform is
+  # reported as platform-only rather than unknown.
   selectProfiles =
-    profiles: requested:
+    kind: requested:
+    let
+      profiles = config.nstdl.profiles.${kind};
+      otherPlatform = { nixos = "darwin"; darwin = "nixos"; }.${kind} or null;
+    in
     map (
       name:
       if profiles ? ${name} then
         profiles.${name}
+      else if otherPlatform != null && config.nstdl.profiles.${otherPlatform} ? ${name} then
+        throw "nstdl: feature '${name}' is only available on ${otherPlatform} hosts, not ${kind}"
       else
         throw "nstdl: unknown profile '${name}'. Available profiles: ${lib.concatStringsSep ", " (lib.attrNames profiles)}"
     ) requested;
@@ -34,7 +42,7 @@ let
 
   hasFeature = feature: host: lib.elem feature host.features;
 
-  homeModulesFor = features: selectProfiles config.nstdl.profiles.home features;
+  homeModulesFor = features: selectProfiles "home" features;
 
   sshKeysForPeople =
     people: lib.concatMap (person: config.nstdl.accounts.people.${person}.sshKeys) people;
@@ -113,7 +121,7 @@ let
       system = host.system;
       modules =
         nstdlStorage.importsFor inputs host
-        ++ selectProfiles config.nstdl.profiles.nixos (hostProfiles host)
+        ++ selectProfiles "nixos" (hostProfiles host)
         ++ host.extraModules
         ++ [
           (hostModuleFor host)
@@ -137,7 +145,7 @@ let
     inputs.nix-darwin.lib.darwinSystem {
       system = host.system;
       modules =
-        selectProfiles config.nstdl.profiles.darwin (hostProfiles host)
+        selectProfiles "darwin" (hostProfiles host)
         ++ host.extraModules
         ++ [
           (hostModuleFor host)
@@ -163,7 +171,7 @@ let
         overlays = nstdlOverlays;
       };
       modules =
-        selectProfiles config.nstdl.profiles.home home.features
+        selectProfiles "home" home.features
         ++ home.extraModules
         ++ [
           {
@@ -321,6 +329,7 @@ in
                     "full-stack-developer"
                     "office-suite"
                     "ai-agent-tools"
+                    "apple-development"
                   ]
                 );
                 default = [ ];

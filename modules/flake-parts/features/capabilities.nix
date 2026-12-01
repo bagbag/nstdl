@@ -82,6 +82,18 @@ in
         "signal"
       ];
     };
+    darwin.apple-development = { pkgs, ... }: {
+      environment.systemPackages = [ pkgs.cocoapods ];
+      # Neither tool is in nixpkgs. The taps are declared so cleanup = "zap" never untaps them.
+      homebrew.taps = [
+        "getsentry/xcodebuildmcp"
+        "cameroncooke/axe"
+      ];
+      homebrew.brews = [
+        "getsentry/xcodebuildmcp/mobilebuildmcp"
+        "cameroncooke/axe/axe"
+      ];
+    };
     darwin.ai-agent-tools = {
       homebrew.casks = [
         "codex"
