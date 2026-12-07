@@ -9,10 +9,12 @@
 let
   cfg = config.services.nstdl.paradedb;
 
-  # Release branches lack pgrx 0.19's rustc and ParadeDB's exact cargo-pgrx, so
-  # only these build tools come from unstable. The extension itself builds in
-  # the host's package set: postgres loads it next to the host's glibc.
+  # Release branches older than 26.11 lack rustc 1.100 (ParadeDB 0.27's MSRV),
+  # so fall back to nixpkgs-unstable there while pinning cargo-pgrx to
+  # ParadeDB's exact pgrx version. The extension itself builds in the host's
+  # package set: postgres loads it next to the host's glibc.
   unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+  rustToolchain = pkgs.rustPackages_1_100 or unstable.rustPackages_1_100;
 
   # Scoped to this evaluation rather than `nixpkgs.overlays`, which would put
   # every Rust package on the host through a different compiler.
@@ -20,12 +22,14 @@ let
   # same set.
   rustPkgs = pkgs.extend (
     _: prev: {
-      rustPlatform = prev.makeRustPlatform { inherit (unstable) cargo rustc; };
+      rustPlatform = prev.makeRustPlatform { inherit (rustToolchain) cargo rustc; };
     }
   );
 
+  cargo-pgrx = rustPkgs.callPackage ../../../packages/cargo-pgrx.nix { };
+
   pg_search = rustPkgs.callPackage ../../../packages/pg-search.nix {
-    inherit (unstable) cargo-pgrx;
+    inherit cargo-pgrx;
     # Built against the host's own PostgreSQL, not the one in `rustPkgs`.
     postgresql = config.services.postgresql.package;
   };

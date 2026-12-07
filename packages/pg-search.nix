@@ -8,6 +8,7 @@
 {
   buildPgrxExtension,
   cargo-pgrx,
+  clang,
   fetchFromGitHub,
   fetchurl,
   lib,
@@ -15,27 +16,29 @@
   pkg-config,
   postgresql,
   stdenv,
+  writeShellScriptBin,
+  zstd,
 }:
 
 let
   # paradedb's exact `pgrx` pin (workspace Cargo.toml); cargo-pgrx must match.
-  pgrxVersion = "0.19.3";
+  pgrxVersion = "0.20.1";
 in
 assert lib.assertMsg (cargo-pgrx.version == pgrxVersion)
   "pg_search needs cargo-pgrx ${pgrxVersion}, got ${cargo-pgrx.version}: bump pg_search to a release pinning it, or provide a matching cargo-pgrx.";
 
 buildPgrxExtension (finalAttrs: {
   pname = "pg_search";
-  version = "0.26.5";
+  version = "0.27.1";
 
   src = fetchFromGitHub {
     owner = "paradedb";
     repo = "paradedb";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-yuHgxVWiBejXArBmVnldIIlQsGk4tIi1IeLvAp5hbwM=";
+    hash = "sha256-NCstHQXKEntxEGv/LObE3sTu0HMs2XGEMbYPwxKM/AM=";
   };
 
-  cargoHash = "sha256-LfGJyWirZNAFaXfm2tT1I3m+Ufk5wW+p9on/quqew3M=";
+  cargoHash = "sha256-wRU1PSwWwGPOr/IQiB7rwIg1+gHYHptiy0V1xkmV5eY=";
 
   inherit postgresql;
 
@@ -75,7 +78,15 @@ buildPgrxExtension (finalAttrs: {
       '') (lib.attrValues dictionaries)}
     '';
 
-  inherit cargo-pgrx;
+  # buildPgrxExtension passes cargoPgrxFlags to both `package` and `stop`, and
+  # `stop` rejects packaging flags; pass them only to `package` (matching
+  # upstream's nix/pg_search.nix) so cargo-pgrx 0.20 skips RPM/DEB packaging.
+  cargo-pgrx = writeShellScriptBin "cargo-pgrx" ''
+    if [ "$1" = pgrx ] && [ "$2" = package ]; then
+      set -- "$@" --no-assemble-unreleased --no-distrib-packages
+    fi
+    exec ${cargo-pgrx}/bin/cargo-pgrx "$@"
+  '';
 
   # Upstream links Linux with lld, bypassing the ld wrapper that writes the
   # RUNPATH `postFixup` checks.
@@ -91,9 +102,25 @@ buildPgrxExtension (finalAttrs: {
 
   nativeBuildInputs = [ pkg-config ];
 
-  # `superkmeans` (openblas feature, off macOS) links `-lopenblas`; 0.26.5
-  # calls none of it, so `--as-needed` drops it again.
-  buildInputs = lib.optionals (!stdenv.hostPlatform.isDarwin) [ openblas ];
+  # pgrx 0.20's bindgen compares headers seen by CLANG_PATH and LIBCLANG_PATH;
+  # unwrapped clang.cc matches bindgenHook's libclang without Nix's cc-wrapper
+  # injecting hardening flags (_FORTIFY_SOURCE) that libclang does not see.
+  env.CLANG_PATH = "${clang.cc}/bin/clang";
+
+  # pgrx 0.20's C-macro frontend rejects unmodeled -f* flags; nixpkgs'
+  # randomSeed hook puts -frandom-seed=... into NIX_CFLAGS_COMPILE, which
+  # bindgenHook appends to BINDGEN_EXTRA_CLANG_ARGS.
+  preBuild = ''
+    filtered=()
+    for arg in ''${BINDGEN_EXTRA_CLANG_ARGS:-}; do
+      [[ $arg == -frandom-seed=* ]] || filtered+=("$arg")
+    done
+    export BINDGEN_EXTRA_CLANG_ARGS="''${filtered[*]}"
+  '';
+
+  # Nixpkgs 26.11's cargoSetupHook links zstd-sys against system libzstd;
+  # `superkmeans` (openblas feature, off macOS) links `-lopenblas`.
+  buildInputs = [ zstd ] ++ lib.optionals (!stdenv.hostPlatform.isDarwin) [ openblas ];
 
   # The library is preloaded: one unresolvable dependency keeps postgres from
   # starting, so fail the build instead.

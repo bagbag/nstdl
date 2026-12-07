@@ -32,8 +32,9 @@ pkgs.testers.runNixOSTest {
 
     # Preloaded: postgres only starts if the library's RUNPATH resolves.
     machine.wait_for_unit("postgresql-setup.service")
-    # Creates pg_search in `app`; a oneshot that does not stay active.
-    machine.succeed("systemctl restart nstdl-postgresql-reconcile.service")
+    # Creates pg_search in `app`; wait for multi-user.target rather than
+    # restarting the oneshot while its boot-time psql is still running.
+    machine.wait_for_unit("multi-user.target")
 
     with subtest("the declared extension's catalog matches the loaded binary"):
         version = extension_version("pg_search")

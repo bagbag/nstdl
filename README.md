@@ -519,8 +519,9 @@ adds its own with
   one holding tables, it asks you to type its name, and without a terminal it
   refuses unless given `--yes`. It disconnects clients of replaced databases.
 - `paradedb`: ParadeDB `pg_search`, at the version tstdl's development image
-  runs rather than nixpkgs', built against the host's PostgreSQL with rustc and
-  cargo-pgrx from the `nixpkgs-unstable` input, and preloaded.
+  runs rather than nixpkgs', built against the host's PostgreSQL with
+  `rustPackages_1_100` (falling back to `nixpkgs-unstable` on older branches)
+  and a pinned `cargo-pgrx`, and preloaded.
   Create it per database through `postgresql`'s `extensions`.
 - `systemd-sandbox`: `services.nstdl.systemd.services.<name>.sandbox` applies a
   deny-by-default hardening preset to an existing unit; `relax` drops
