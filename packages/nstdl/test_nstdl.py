@@ -448,6 +448,59 @@ class SecretCommandTest(unittest.TestCase):
                 check=True, capture_output=True, text=True,
             )
 
+    def test_sync_identity_without_new_key_repairs_or_creates_derived_hash_and_defers_rekey(self):
+        ssh_key = self.root / "retired-ssh"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+        ssh_pub = " ".join(ssh_key.with_suffix(".pub").read_text().split()[:2])
+        pq_identity, pq_recipient = self.second_administrator("remote-pq.key")
+
+        self.change_manifest(recipients=[ssh_pub], identities=[str(ssh_key)])
+        self.assertEqual(self.nstdl("--yes", "secret", "sync").returncode, 0)
+        self.assertEqual(self.nstdl("--yes", "secret", "set", "ext-password", input="ext-secret\n").returncode, 0)
+        self.assertEqual(self.nstdl("--yes", "secret", "set", "npm-token", input="npm-secret\n").returncode, 0)
+        # Make admin-password-hash stale (valid yescrypt hash of a different password)
+        # and delete ext-password-hash so sync must both repair and create derived hashes.
+        stale_hash = subprocess.run(
+            ["mkpasswd", "--method=yescrypt", "--stdin"],
+            input=b"different-password\n", check=True, capture_output=True,
+        ).stdout
+        subprocess.run(
+            ["rage", "-e", "-r", ssh_pub, "-o", str(self.root / "secrets/admin-password-hash.age")],
+            input=stale_hash, check=True,
+        )
+        (self.root / "secrets/ext-password-hash.age").unlink()
+        self.agenix_log.unlink(missing_ok=True)
+
+        # Swap manifest to the new PQ recipient whose private key is NOT present on this machine (two-machine handoff).
+        self.change_manifest(recipients=[pq_recipient], identities=[str(self.root / "unavailable-pq.key")])
+        migrated = self.nstdl("--yes", "secret", "sync", "--identity", str(ssh_key))
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        self.assertIn("Created 1 secret(s).", migrated.stderr)
+        self.assertIn("Repaired 1 derived hash(es).", migrated.stderr)
+        self.assertIn("Rekey deferred: none of the declared administrator identities is readable", migrated.stderr)
+        self.assertFalse(self.agenix_log.exists())
+
+        def decrypt_new(name: str) -> str:
+            return subprocess.run(
+                ["rage", "-d", "-i", pq_identity, str(self.root / "secrets" / f"{name}.age")],
+                check=True, capture_output=True, text=True,
+            ).stdout
+
+        admin_pw = decrypt_new("admin-password")
+        admin_hash = decrypt_new("admin-password-hash").strip()
+        ext_hash = decrypt_new("ext-password-hash").strip()
+        self.assertTrue(admin_hash.startswith("$y$"))
+        self.assertEqual(
+            subprocess.run(["mkpasswd", f"--salt={admin_hash.rsplit('$', 1)[0]}", "--stdin"],
+                           input=admin_pw, check=True, capture_output=True, text=True).stdout.strip(),
+            admin_hash,
+        )
+        self.assertEqual(
+            subprocess.run(["mkpasswd", f"--salt={ext_hash.rsplit('$', 1)[0]}", "--stdin"],
+                           input="ext-secret", check=True, capture_output=True, text=True).stdout.strip(),
+            ext_hash,
+        )
+
     def test_an_interactive_value_is_entered_twice(self):
         previous = os.getcwd()
         os.chdir(self.root)
@@ -858,7 +911,96 @@ class InstallCommandTest(unittest.TestCase):
                 plan = nstdl.install_plan(manifest, "server", str(ssh_key), staging, roots, str(age_key))
             self.assertEqual(plan.age_key_path, "/etc/age/host_key")
             self.assertTrue((staging / "etc/age/host_key").is_file())
+            self.assertEqual(os.stat(staging / "etc/age").st_mode & 0o777, 0o700)
+            self.assertNotEqual(os.stat(staging / "etc").st_mode & 0o777, 0o700)
             self.assertTrue((staging / "etc/ssh/ssh_host_ed25519_key").is_file())
+
+    def test_install_plan_rejects_age_host_key_for_ssh_recipient(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ssh_key = root / "ssh_host_ed25519_key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+            ssh_pub = " ".join(ssh_key.with_suffix(".pub").read_text().split()[:2])
+            staging = root / "staging"
+            roots = root / "roots"
+            staging.mkdir()
+            roots.mkdir()
+            eval_results = [
+                {"main": "/dev/vda"},
+                "/mnt",
+                [{"type": "ed25519", "path": "/etc/ssh/ssh_host_ed25519_key"}],
+                True,
+                ssh_pub,
+            ]
+            manifest = mock.Mock(items={})
+            with mock.patch.object(nstdl, "install_config_ref", return_value="config"), \
+                    mock.patch.object(nstdl, "install_eval", side_effect=eval_results):
+                with self.assertRaisesRegex(nstdl.Failure, "--age-host-key is only valid when server uses an age hostPubkey"):
+                    nstdl.install_plan(manifest, "server", str(ssh_key), staging, roots, "/tmp/unused-age-key")
+
+    def test_stage_install_age_key_rejects_loose_permissions_and_preserves_etc_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            age_key = root / "age_host_key"
+            subprocess.run(["rage-keygen", "-o", str(age_key)], check=True, stderr=subprocess.DEVNULL)
+            age_key.chmod(0o644)
+            staging = root / "staging"
+            staging.mkdir()
+            with self.assertRaisesRegex(nstdl.Failure, "readable only by its owner"):
+                nstdl.stage_install_age_key(str(age_key), "/etc/age/host_key", staging)
+
+            age_key.chmod(0o600)
+            staging_root = root / "staging-direct"
+            staging_root.mkdir()
+            staged, pub = nstdl.stage_install_age_key(str(age_key), "/etc/host_key", staging_root)
+            self.assertTrue(pub.startswith("age1pq1"))
+            self.assertEqual(os.stat(staged).st_mode & 0o777, 0o600)
+            self.assertNotEqual(os.stat(staging_root / "etc").st_mode & 0o777, 0o700)
+
+    def test_install_local_mode_places_age_host_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mnt = root / "mnt"
+            mnt.mkdir()
+            ssh_key = root / "ssh_host_ed25519_key"
+            age_key = root / "age_host_key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+            subprocess.run(["rage-keygen", "-o", str(age_key)], check=True, stderr=subprocess.DEVNULL)
+            age_key.chmod(0o600)
+            ssh_pub = " ".join(ssh_key.with_suffix(".pub").read_text().split()[:2])
+            facts = {"main": ("/dev/vda", "disk", 1000)}
+
+            real_stage_ssh = nstdl.stage_install_key
+            real_stage_age = nstdl.stage_install_age_key
+            real_run = nstdl.run
+
+            def fake_plan(_manifest, _host, _host_key, staging, _roots, _age_host_key):
+                with mock.patch.object(nstdl, "run", real_run):
+                    real_stage_ssh(str(ssh_key), "/etc/ssh/ssh_host_ed25519_key", staging)
+                    real_stage_age(str(age_key), "/etc/age/host_key", staging)
+                return nstdl.InstallPlan(
+                    "server", "config", {"main": "/dev/vda"},
+                    "/etc/ssh/ssh_host_ed25519_key", ssh_pub, {}, {},
+                    "/nix/store/disko", "/nix/store/system", "/etc/age/host_key",
+                )
+
+            with mock.patch.object(nstdl, "require_install_confirmation"), \
+                    mock.patch.object(nstdl.sys, "platform", "linux"), \
+                    mock.patch.object(nstdl.os, "geteuid", return_value=0), \
+                    mock.patch.object(nstdl, "require_installer"), \
+                    mock.patch.object(nstdl, "install_plan", side_effect=fake_plan), \
+                    mock.patch.object(nstdl, "install_disk_facts", return_value=facts), \
+                    mock.patch.object(nstdl, "require_empty_install_root"), \
+                    mock.patch.object(nstdl, "confirm_install"), \
+                    mock.patch.object(nstdl, "install_shell"), \
+                    mock.patch.object(nstdl, "run"), \
+                    mock.patch.dict(os.environ, {"NSTDL_NIXOS_INSTALL": "/nix/store/nixos-install"}):
+                code = nstdl.install_local_mode(mock.Mock(items={}), "server", str(ssh_key), False, str(age_key), target_root=mnt)
+            self.assertEqual(code, 0)
+            self.assertEqual(os.stat(mnt / "etc/age").st_mode & 0o777, 0o700)
+            self.assertEqual(os.stat(mnt / "etc/age/host_key").st_mode & 0o777, 0o600)
+            self.assertEqual((mnt / "etc/age/host_key").read_bytes(), age_key.read_bytes())
+            self.assertNotEqual(os.stat(mnt / "etc").st_mode & 0o777, 0o700)
 
 
 class RebuiltTest(unittest.TestCase):

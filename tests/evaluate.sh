@@ -287,6 +287,56 @@ check_invalid_host "must set deployment.targetHost" "
     }).nixosConfigurations.invalid.config.system.build.toplevel.drvPath
 "
 
+check_invalid_host "must use an age or ssh-ed25519 public recipient key" "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    pqKey = \"age1pq1\" + flake.inputs.nixpkgs.lib.concatStrings (builtins.genList (_: \"q\") 1952);
+  in
+    (flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.secrets = {
+        administrators.alice.keys.main.publicKey = pqKey;
+        storage = {
+          mode = \"local\";
+          root = /tmp/rekeyed;
+        };
+      };
+      nstdl.hosts.invalid = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        systemStateVersion = \"26.11\";
+        features = [ \"secrets\" ];
+        secrets.hostPubkey = \"ssh-mldsa44-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG3v8M9d5M9Q9Y1S0V2W3X4Y5Z6a7b8c9d0e1f2g3h4i\";
+      };
+    }).nixosConfigurations.invalid.config.system.build.toplevel.drvPath
+"
+
+check_invalid_host "must use an age or ssh-ed25519 public recipient key" "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    pqKey = \"age1pq1\" + flake.inputs.nixpkgs.lib.concatStrings (builtins.genList (_: \"q\") 1952);
+  in
+    (flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.secrets = {
+        administrators.alice.keys.main.publicKey = pqKey;
+        storage = {
+          mode = \"local\";
+          root = /tmp/rekeyed;
+        };
+      };
+      nstdl.hosts.invalid = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        systemStateVersion = \"26.11\";
+        features = [ \"secrets\" ];
+        secrets.hostPubkey = \"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDK9d5M9Q9Y1S0V2W3X4Y5Z6a7b8c9d0e1f2g3h4i\";
+      };
+    }).nixosConfigurations.invalid.config.system.build.toplevel.drvPath
+"
+
 check_invalid_host "cannot mix post-quantum age1pq1 recipients with classic age1 or SSH recipients" "
   let
     flake = builtins.getFlake \"path:${repo_dir}\";

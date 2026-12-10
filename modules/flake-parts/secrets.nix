@@ -31,7 +31,7 @@ let
   isRecipient =
     recipient:
     isAgeRecipient recipient
-    || builtins.match "^ssh-[A-Za-z0-9-]+ [A-Za-z0-9+/]{40,}={0,2}( .*)?$" recipient != null;
+    || builtins.match "^ssh-ed25519 [A-Za-z0-9+/]{40,}={0,2}( .*)?$" recipient != null;
 
   secretPolicy = config.nstdl.secrets;
 
@@ -85,17 +85,17 @@ let
     then
       throw "nstdl local secrets host '${name}' must have a path-safe name"
     else if hasFeature "secrets" host && !isRecipient host.secrets.hostPubkey then
-      throw "nstdl secrets host '${name}' must use an age or SSH public recipient key"
+      throw "nstdl secrets host '${name}' must use an age or ssh-ed25519 public recipient key"
     else if
       hasFeature "secrets" host
       && lib.any (key: !isRecipient key.publicKey) administratorKeys
     then
-      throw "nstdl secrets administrators must use age or SSH public recipient keys"
+      throw "nstdl secrets administrators must use age or ssh-ed25519 public recipient keys"
     else if
       hasFeature "secrets" host
       && lib.any (recipient: !isRecipient recipient) secretPolicy.recoveryRecipients
     then
-      throw "nstdl secrets recoveryRecipients must use age or SSH public recipient keys"
+      throw "nstdl secrets recoveryRecipients must use age or ssh-ed25519 public recipient keys"
     else if
       hasFeature "secrets" host
       && lib.any isPostQuantumRecipient canonicalRecipients

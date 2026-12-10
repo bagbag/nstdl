@@ -36,8 +36,10 @@ in
     enable = lib.mkEnableOption ''
       ParadeDB `pg_search` (BM25 full-text search).
 
-      Tracks the version in tstdl's development image rather than the older
-      one in nixpkgs, so development and production run the same ParadeDB.
+      Tracks ParadeDB 0.28.0 rather than the older build in nixpkgs, so
+      development and production run the same `pg_search`. From 0.28.0
+      `pg_search` no longer requires `pgvector`; databases that still use
+      `vector` must add `services.postgresql.extensions = ps: [ ps.pgvector ];`.
 
       Makes the extension available and preloads it. Creating it in a database
       is `services.nstdl.postgresql.databases.<name>.extensions`

@@ -303,10 +303,19 @@ class Secrets:
             run(["git", "-C", str(path.parent), "add", "--", path.name])
 
     def rekey(self) -> None:
+        if not any(item.hosts for item in self.manifest.items.values()):
+            return
         # agenix-rekey asserts that every host-granted secret has a file.
         missing = [item.name for item in self.manifest.items.values() if item.hosts and not item.file.exists()]
         if missing:
             print(f"Rekey deferred until these have a value: {', '.join(missing)}", file=sys.stderr)
+            return
+        if not any(os.access(os.path.expanduser(identity), os.R_OK) for identity in self.manifest.identities):
+            print(
+                "Rekey deferred: none of the declared administrator identities is readable on this machine; "
+                "run sync where one is available",
+                file=sys.stderr,
+            )
             return
         print("Rekeying for the hosts...", file=sys.stderr)
         run([self.agenix, "rekey", "-a"], stdout=None)
@@ -391,18 +400,24 @@ class Secrets:
         identity = hashlib.sha256((pubkey_hash + file_hash).encode()).hexdigest()[:32]
         return Path(host["rekeyedDir"]) / f"{identity}-{item.name}.age"
 
-    def derived_matches(self, item: Item, extra_identities: list[str] | tuple[str, ...] = ()) -> bool:
+    def derived_matches(
+        self,
+        item: Item,
+        extra_identities: list[str] | tuple[str, ...] = (),
+        stored: str | None = None,
+        source_value: str | None = None,
+    ) -> bool:
         """Check a stored crypt hash against the declared method and the current
         source, using its own setting."""
-        stored = self.decrypt(item, extra_identities).strip()
-        if not hash_matches_declared(stored, item.generator) or stored.count("$") < 3:
+        digest = (self.decrypt(item, extra_identities) if stored is None else stored).strip()
+        if not hash_matches_declared(digest, item.generator) or digest.count("$") < 3:
             return False
-        source_value = self.decrypt(self.manifest.items[item.source], extra_identities)
-        if not source_value:
+        plain = self.decrypt(self.manifest.items[item.source], extra_identities) if source_value is None else source_value
+        if not plain:
             return False
-        setting = stored.rsplit("$", 1)[0]
-        candidate = run(["mkpasswd", f"--salt={setting}", "--stdin"], input=source_value).strip()
-        return hmac.compare_digest(candidate, stored)
+        setting = digest.rsplit("$", 1)[0]
+        candidate = run(["mkpasswd", f"--salt={setting}", "--stdin"], input=plain).strip()
+        return hmac.compare_digest(candidate, digest)
 
     def status(self, check: bool) -> int:
         drift = False
@@ -470,11 +485,11 @@ class Secrets:
         # Validate explicit migration identities up front before touching anything.
         if extra_identities:
             self.identity_args(extra_identities)
-        # Decrypted before anything is written, so a value this machine cannot
-        # read stops the run with every file as it was.
-        # Anonymous age stanzas (mlkem768x25519 / X25519) compare by count only,
-        # so --reencrypt (or --identity) forces re-encryption even when the
-        # stanza count did not change.
+        # Decrypt and compute every write before touching any file, so a value
+        # this machine cannot read or derive stops the run with every file as
+        # it was. Anonymous age stanzas (mlkem768x25519 / X25519) compare by
+        # count only, so --reencrypt (or --identity) forces re-encryption even
+        # when the stanza count did not change.
         force = force_reencrypt or bool(extra_identities)
         reencrypt = {}
         for item in self.manifest.ordered():
@@ -490,17 +505,22 @@ class Secrets:
         stale = {
             item.name
             for item in self.manifest.ordered()
-            if item.source and item.file.exists() and not self.derived_matches(item, extra_identities)
+            if item.source and item.file.exists() and not self.derived_matches(
+                item,
+                extra_identities,
+                stored=reencrypt.get(item.name),
+                source_value=reencrypt.get(item.source),
+            )
         }
-        created, repaired, reencrypted, pending, values = 0, 0, 0, [], {}
+        writes: list[tuple[Item, str, bool, str]] = []
+        pending, values = [], {}
         for item in self.manifest.ordered():
             if item.file.exists():
                 if item.name in stale:
-                    self.store(item, self.generate(item, extra_identities=extra_identities), replace=True)
-                    repaired += 1
+                    source_value = values.get(item.source, reencrypt.get(item.source))
+                    writes.append((item, self.generate(item, source_value, extra_identities), True, "repaired"))
                 elif item.name in reencrypt:
-                    self.store(item, reencrypt[item.name], replace=True)
-                    reencrypted += 1
+                    writes.append((item, reencrypt[item.name], True, "reencrypted"))
                 continue
             if item.entered:
                 pending.append(item.name)
@@ -509,9 +529,18 @@ class Secrets:
             if source and source.name not in values and not source.file.exists():
                 pending.append(f"{item.name} (set {source.name})")
                 continue
-            values[item.name] = self.generate(item, values.get(item.source), extra_identities)
-            self.store(item, values[item.name], replace=False)
-            created += 1
+            source_value = values.get(item.source, reencrypt.get(item.source))
+            values[item.name] = self.generate(item, source_value, extra_identities)
+            writes.append((item, values[item.name], False, "created"))
+        created = repaired = reencrypted = 0
+        for item, value, replace, kind in writes:
+            self.store(item, value, replace=replace)
+            if kind == "created":
+                created += 1
+            elif kind == "repaired":
+                repaired += 1
+            else:
+                reencrypted += 1
         print(f"Created {created} secret(s).", file=sys.stderr)
         if repaired:
             print(f"Repaired {repaired} derived hash(es).", file=sys.stderr)
@@ -1144,7 +1173,9 @@ def verify_install(target: str, public: str, system: str, key_path: str, secrets
 def stage_install_age_key(source_path: str, key_path: str, staging: Path) -> tuple[Path, str]:
     source = Path(source_path).expanduser()
     staged = staging / key_path.lstrip("/")
-    staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    if staged.parent != staging / "etc":
+        os.chmod(staged.parent, 0o700)
     try:
         with source.open("rb") as original:
             info = os.fstat(original.fileno())
@@ -1229,6 +1260,8 @@ def install_plan(
         if recipients and recipients != {age_public}:
             raise Failure(f"--age-host-key does not match {host}'s declared runtime secret recipient")
     else:
+        if age_host_key is not None:
+            raise Failure(f"--age-host-key is only valid when {host} uses an age hostPubkey")
         if declared is not None and canonical_pubkey(declared) != public:
             raise Failure(f"--host-key does not match {host}'s declared SSH host recipient")
         if recipients and recipients != {public}:
@@ -1318,7 +1351,7 @@ def install_remote_mode(manifest: Manifest, host: str, target: str, host_key: st
 
 
 def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assume_yes: bool,
-                       age_host_key: str | None = None) -> int:
+                       age_host_key: str | None = None, target_root: Path = Path("/mnt")) -> int:
     require_install_confirmation(assume_yes)
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise Failure("install local must run as root on a NixOS installer")
@@ -1349,7 +1382,7 @@ def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assu
             install_shell(None, "findmnt --mountpoint /mnt >/dev/null\n")
         except Failure as error:
             raise Failure("Disko returned without mounting /mnt; inspect the formatted disks before retrying") from error
-        destination = Path("/mnt") / plan.key_path.lstrip("/")
+        destination = target_root / plan.key_path.lstrip("/")
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1357,13 +1390,15 @@ def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assu
                 shutil.copyfileobj(source, copy)
             destination.with_name(destination.name + ".pub").write_text(plan.public + "\n")
             if plan.age_key_path is not None:
-                age_destination = Path("/mnt") / plan.age_key_path.lstrip("/")
-                age_destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                age_destination = target_root / plan.age_key_path.lstrip("/")
+                age_destination.parent.mkdir(parents=True, exist_ok=True)
+                if age_destination.parent != target_root / "etc":
+                    os.chmod(age_destination.parent, 0o700)
                 age_descriptor = os.open(age_destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(age_descriptor, "wb") as copy, (staging / plan.age_key_path.lstrip("/")).open("rb") as source:
                     shutil.copyfileobj(source, copy)
         except OSError as error:
-            raise Failure(f"cannot place the host key in /mnt after formatting: {error.strerror}") from error
+            raise Failure(f"cannot place the host key in {target_root} after formatting: {error.strerror}") from error
         try:
             run([nixos_install, "--system", plan.system, "--root", "/mnt", "--no-channel-copy", "--no-root-password"], stdout=None)
         except Failure as error:
