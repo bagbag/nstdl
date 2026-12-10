@@ -71,12 +71,16 @@ in
       "benchmark"
       "big-parallel"
       "nixos-test"
+      "uid-range"
+      "devnet"
     ];
     example = [
       "benchmark"
       "big-parallel"
       "kvm"
       "nixos-test"
+      "uid-range"
+      "devnet"
     ];
     description = ''
       Features advertised to Nix for this builder. A derivation requesting a

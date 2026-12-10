@@ -109,6 +109,8 @@ in
         automatic = lib.mkDefault false;
         persistent = lib.mkDefault true;
       };
+
+      buildLogRetention = lib.mkDefault "30d";
     };
 
     programs.nh = {
@@ -142,6 +144,7 @@ in
       enable = lib.mkDefault true;
       configurationLimit = lib.mkDefault 10;
       consoleMode = lib.mkDefault "max";
+      bootCounting.enable = lib.mkDefault true;
     };
     boot.loader.efi.canTouchEfiVariables = lib.mkDefault true;
     boot.tmp = {
@@ -180,6 +183,5 @@ in
     };
 
     systemd.enableStrictShellChecks = true;
-
   };
 }

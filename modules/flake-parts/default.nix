@@ -118,12 +118,12 @@ let
   nixosConfigurationFor =
     host:
     inputs.nixpkgs.lib.nixosSystem {
-      system = host.system;
       modules =
         nstdlStorage.importsFor inputs host
         ++ selectProfiles "nixos" (hostProfiles host)
         ++ host.extraModules
         ++ [
+          { nixpkgs.hostPlatform = host.system; }
           (hostModuleFor host)
           (nstdlStorage.moduleFor host)
           (nstdlNetwork.moduleFor host)
@@ -143,11 +143,11 @@ let
   darwinConfigurationFor =
     host:
     inputs.nix-darwin.lib.darwinSystem {
-      system = host.system;
       modules =
         selectProfiles "darwin" (hostProfiles host)
         ++ host.extraModules
         ++ [
+          { nixpkgs.hostPlatform = host.system; }
           (hostModuleFor host)
           inputs.home-manager.darwinModules.home-manager
           {
@@ -228,7 +228,7 @@ in
     ./features/battery-charge-limit.nix
     ./features/systemd-sandbox.nix
     ./features/garage.nix
-    (import ./features/paradedb.nix { inherit inputs; })
+    ./features/paradedb.nix
     ./features/postgresql.nix
     ./features/proxmox-backup.nix
     ./features/remote-access.nix

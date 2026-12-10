@@ -298,12 +298,15 @@ class SecretCommandTest(unittest.TestCase):
         self.assertEqual(status.returncode, 3, status.stderr)
         self.assertRegex(status.stdout, r"ext-password-hash\s+cannot verify source/hash")
 
-    def second_administrator(self):
-        """An SSH key, as administrators use: its stanza names it, where an
-        X25519 stanza would only count."""
-        identity = self.root / "id_ed25519"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(identity)], check=True)
-        return str(identity), " ".join(Path(f"{identity}.pub").read_text().split()[:2])
+    def second_administrator(self, name: str = "identity2.txt"):
+        """A second post-quantum age key (the rage-keygen default): adding or
+        dropping it changes the mlkem768x25519 stanza count."""
+        identity = self.root / name
+        subprocess.run(["rage-keygen", "-o", str(identity)], check=True, stderr=subprocess.DEVNULL)
+        recipient = subprocess.run(
+            ["rage-keygen", "-y", str(identity)], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        return str(identity), recipient
 
     def change_manifest(self, **fields):
         self.manifest.write_text(json.dumps({**json.loads(self.manifest.read_text()), **fields}))
@@ -359,14 +362,91 @@ class SecretCommandTest(unittest.TestCase):
     def test_sync_cannot_reencrypt_without_a_key_it_is_encrypted_to(self):
         self.nstdl("--yes", "secret", "sync")
         before = {path.name: path.read_bytes() for path in (self.root / "secrets").glob("*.age")}
+        first = json.loads(self.manifest.read_text())["recipients"][0]
         identity, recipient = self.second_administrator()
-        self.change_manifest(recipients=[recipient], identities=[identity])
+        self.change_manifest(recipients=[first, recipient], identities=[identity])
 
         synced = self.nstdl("--yes", "secret", "sync")
         self.assertEqual(synced.returncode, 1)
         self.assertIn("no identity here can decrypt it", synced.stderr)
         after = {path.name: path.read_bytes() for path in (self.root / "secrets").glob("*.age")}
         self.assertEqual(after, before)
+
+    def test_sync_identity_migrates_classic_ssh_secrets_to_post_quantum(self):
+        ssh_key = self.root / "retired-ssh"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+        ssh_pub = " ".join(ssh_key.with_suffix(".pub").read_text().split()[:2])
+        pq_identity = json.loads(self.manifest.read_text())["identities"][0]
+        pq_recipient = json.loads(self.manifest.read_text())["recipients"][0]
+
+        self.change_manifest(recipients=[ssh_pub], identities=[str(ssh_key)])
+        self.assertEqual(self.nstdl("--yes", "secret", "sync").returncode, 0)
+        original = subprocess.run(
+            ["rage", "-d", "-i", str(ssh_key), str(self.root / "secrets" / "key.age")],
+            check=True, capture_output=True, text=True,
+        ).stdout
+
+        # Swap manifest to PQ recipient + PQ identity: without --identity, sync cannot read the SSH-encrypted file.
+        self.change_manifest(recipients=[pq_recipient], identities=[pq_identity])
+        failed = self.nstdl("--yes", "secret", "sync")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("no identity here can decrypt it", failed.stderr)
+
+        # Unreadable --identity is rejected before touching any secret.
+        bad = self.nstdl("--yes", "secret", "sync", "--identity", str(self.root / "missing-key"))
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("identity is not readable", bad.stderr)
+
+        # With --identity pointing at the retired SSH key, sync migrates cleanly to mlkem768x25519.
+        migrated = self.nstdl("--yes", "secret", "sync", "--identity", str(ssh_key))
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        self.assertIn("Re-encrypted 4 secret(s)", migrated.stderr)
+        self.assertEqual(self.decrypt("key"), original)
+        self.assertEqual(nstdl.header_stanzas((self.root / "secrets" / "key.age").read_bytes()), [("mlkem768x25519", None)])
+        self.assertNotIn("recipients changed", self.nstdl("secret", "status").stdout)
+
+    def test_sync_reencrypt_rotates_same_count_post_quantum_recipients(self):
+        self.assertEqual(self.nstdl("--yes", "secret", "sync").returncode, 0)
+        original = self.decrypt("key")
+        second_identity, second_recipient = self.second_administrator()
+        first_identity = json.loads(self.manifest.read_text())["identities"][0]
+
+        # Replacing the only PQ recipient keeps stanza count at 1; --identity implies --reencrypt.
+        self.change_manifest(recipients=[second_recipient], identities=[second_identity])
+        rotated = self.nstdl("--yes", "secret", "sync", "--identity", first_identity)
+        self.assertEqual(rotated.returncode, 0, rotated.stderr)
+        self.assertIn("Re-encrypted 4 secret(s)", rotated.stderr)
+        decrypted = subprocess.run(
+            ["rage", "-d", "-i", second_identity, str(self.root / "secrets" / "key.age")],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertEqual(decrypted, original)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.decrypt("key")
+
+        # Replacing a peer PQ recipient keeps stanza count at 2: plain sync sees matching count and skips;
+        # --reencrypt forces re-encryption using the existing readable identity.
+        third_identity, third_recipient = self.second_administrator("identity3.txt")
+        self.change_manifest(recipients=[second_recipient, third_recipient], identities=[second_identity])
+        self.assertEqual(self.nstdl("--yes", "secret", "sync").returncode, 0)
+        fourth_identity, fourth_recipient = self.second_administrator("identity4.txt")
+        self.change_manifest(recipients=[second_recipient, fourth_recipient], identities=[second_identity])
+        noop = self.nstdl("--yes", "secret", "sync")
+        self.assertEqual(noop.returncode, 0, noop.stderr)
+        self.assertNotIn("Re-encrypted", noop.stderr)
+        forced = self.nstdl("--yes", "secret", "sync", "--reencrypt")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertIn("Re-encrypted 4 secret(s)", forced.stderr)
+        decrypted_fourth = subprocess.run(
+            ["rage", "-d", "-i", fourth_identity, str(self.root / "secrets" / "key.age")],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertEqual(decrypted_fourth, original)
+        with self.assertRaises(subprocess.CalledProcessError):
+            subprocess.run(
+                ["rage", "-d", "-i", third_identity, str(self.root / "secrets" / "key.age")],
+                check=True, capture_output=True, text=True,
+            )
 
     def test_an_interactive_value_is_entered_twice(self):
         previous = os.getcwd()
@@ -625,25 +705,39 @@ class HeaderTest(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        identity = Path(self.directory.name) / "identity.txt"
-        subprocess.run(["rage-keygen", "-o", str(identity)], check=True, stderr=subprocess.DEVNULL)
+        pq_identity = Path(self.directory.name) / "pq-identity.txt"
+        subprocess.run(["rage-keygen", "-o", str(pq_identity)], check=True, stderr=subprocess.DEVNULL)
+        self.pq = subprocess.run(
+            ["rage-keygen", "-y", str(pq_identity)], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        classic_identity = Path(self.directory.name) / "x25519-identity.txt"
+        subprocess.run(["rage-keygen", "--pq=false", "-o", str(classic_identity)], check=True, stderr=subprocess.DEVNULL)
         self.age = subprocess.run(
-            ["rage-keygen", "-y", str(identity)], check=True, capture_output=True, text=True
+            ["rage-keygen", "-y", str(classic_identity)], check=True, capture_output=True, text=True
         ).stdout.strip()
 
     def tearDown(self):
         self.directory.cleanup()
 
-    def encrypt(self, *options):
+    def encrypt(self, recipients, *options):
+        args = [arg for recipient in recipients for arg in ("-r", recipient)]
         return subprocess.run(
-            ["rage", "-e", *options, "-r", self.SSH, "-r", self.age], input=b"value", check=True, capture_output=True
+            ["rage", "-e", *options, *args], input=b"value", check=True, capture_output=True
         ).stdout
+
+    def test_post_quantum_stanzas_match_their_recipients(self):
+        self.assertTrue(self.pq.startswith("age1pq1"), self.pq[:20])
+        self.assertEqual(nstdl.recipient_stanza(self.pq), ("mlkem768x25519", None))
+        expected = [nstdl.recipient_stanza(self.pq)]
+        for options in ([], ["-a"]):
+            stanzas = nstdl.header_stanzas(self.encrypt([self.pq], *options))
+            self.assertEqual(stanzas, expected, options)
 
     def test_ssh_tags_and_x25519_stanzas_match_their_recipients(self):
         expected = sorted([nstdl.recipient_stanza(self.SSH), nstdl.recipient_stanza(self.age)], key=str)
         self.assertEqual(nstdl.recipient_stanza(self.SSH + " comment"), nstdl.recipient_stanza(self.SSH))
         for options in ([], ["-a"]):
-            stanzas = nstdl.header_stanzas(self.encrypt(*options))
+            stanzas = nstdl.header_stanzas(self.encrypt([self.SSH, self.age], *options))
             self.assertEqual(sorted(stanzas, key=str), expected, options)
 
     def test_a_file_that_is_not_age_is_refused(self):
@@ -732,6 +826,39 @@ class InstallCommandTest(unittest.TestCase):
                 nstdl.install_remote_mode(mock.Mock(items={}), "server", "root@rescue",
                                           "/key", "root@installed", "nixos-installer", None, True)
             prepare.assert_not_called()
+
+    def test_install_plan_stages_post_quantum_age_host_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ssh_key = root / "ssh_host_ed25519_key"
+            age_key = root / "age_host_key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)], check=True)
+            subprocess.run(["rage-keygen", "-o", str(age_key)], check=True, stderr=subprocess.DEVNULL)
+            age_key.chmod(0o600)
+            age_pub = subprocess.run(["rage-keygen", "-y", str(age_key)], check=True, capture_output=True, text=True).stdout.strip()
+            staging = root / "staging"
+            roots = root / "roots"
+            staging.mkdir()
+            roots.mkdir()
+            eval_results = [
+                {"main": "/dev/vda"},
+                "/mnt",
+                [{"type": "mldsa44-ed25519", "path": "/etc/ssh/ssh_host_mldsa44_ed25519_key"},
+                 {"type": "ed25519", "path": "/etc/ssh/ssh_host_ed25519_key"}],
+                True,
+                age_pub,
+                ["/etc/age/host_key"],
+                {},
+                {},
+            ]
+            manifest = mock.Mock(items={"db": mock.Mock(hosts=[{"name": "server", "pubkey": age_pub}])})
+            with mock.patch.object(nstdl, "install_config_ref", return_value="config"), \
+                    mock.patch.object(nstdl, "install_eval", side_effect=eval_results), \
+                    mock.patch.object(nstdl, "build_with_nom", side_effect=["/nix/store/disko", "/nix/store/system"]):
+                plan = nstdl.install_plan(manifest, "server", str(ssh_key), staging, roots, str(age_key))
+            self.assertEqual(plan.age_key_path, "/etc/age/host_key")
+            self.assertTrue((staging / "etc/age/host_key").is_file())
+            self.assertTrue((staging / "etc/ssh/ssh_host_ed25519_key").is_file())
 
 
 class RebuiltTest(unittest.TestCase):

@@ -29,16 +29,16 @@ assert lib.assertMsg (cargo-pgrx.version == pgrxVersion)
 
 buildPgrxExtension (finalAttrs: {
   pname = "pg_search";
-  version = "0.27.1";
+  version = "0.28.0";
 
   src = fetchFromGitHub {
     owner = "paradedb";
     repo = "paradedb";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-NCstHQXKEntxEGv/LObE3sTu0HMs2XGEMbYPwxKM/AM=";
+    hash = "sha256-JuL8tMXF0jyTSsjBUdKlPCvenmoxg39FVLjO6WIh4Ek=";
   };
 
-  cargoHash = "sha256-wRU1PSwWwGPOr/IQiB7rwIg1+gHYHptiy0V1xkmV5eY=";
+  cargoHash = "sha256-rVVFD1uXzxdOUqzRlzhP4VwEhfeoukoGS8nPmOEdP8M=";
 
   inherit postgresql;
 
@@ -47,29 +47,35 @@ buildPgrxExtension (finalAttrs: {
       # Pre-filled so Lindera's build.rs doesn't download (sandbox). Layout:
       # `<cache>/<crate version>-fmt<DICTIONARY_FORMAT_VERSION>/<file>`; bump
       # with the version (Cargo.lock, lindera-dictionary's metadata.rs).
-      linderaCache = "6.2.0-fmt2";
+      linderaCache = "7.2.0-fmt3";
 
-      dict = language: filename: hash: {
+      dict = language: url: filename: hash: {
         inherit filename language;
         source = fetchurl {
-          url = "https://lindera.dev/${filename}";
-          inherit hash;
+          inherit url hash;
         };
       };
 
       dictionaries = {
         lindera-ko-dic =
-          dict "Korean" "mecab-ko-dic-2.1.1-20180720.tar.gz"
-            "sha256-cCztIcYWfp2a68Z0q17lSvWNREOXXylA030FZ8AgWRo=";
+          dict "Korean"
+            "https://bitbucket.org/eunjeon/mecab-ko-dic/downloads/mecab-ko-dic-2.1.1-20180720.tar.gz"
+            "mecab-ko-dic-2.1.1-20180720.tar.gz"
+            "sha256-/WLT1tj6hRRVKAZfq61NfLIPayIB5xvkCBpOlwGlszA=";
         lindera-cc-cedict =
-          dict "Chinese" "CC-CEDICT-MeCab-0.1.0-20200409.tar.gz"
-            "sha256-7Tz54+yKgGR/DseD3Ana1DuMytLplPXqtv8TpB0JFsg=";
+          dict "Chinese"
+            "https://lindera.dev/CC-CEDICT-MeCab-0.1.0-20261021.tar.gz"
+            "CC-CEDICT-MeCab-0.1.0-20261021.tar.gz"
+            "sha256-grp5b8l7ZsrpeVeFWlg/3tB2+c2+CtDJl/gpP+G9en8=";
         lindera-ipadic =
-          dict "Japanese" "mecab-ipadic-2.7.0-20250920.tar.gz"
+          dict "Japanese"
+            "https://lindera.dev/mecab-ipadic-2.7.0-20250920.tar.gz"
+            "mecab-ipadic-2.7.0-20250920.tar.gz"
             "sha256-p7qfZF/+cJTlauHEqB0QDfj7seKLvheSYi6XKOFi2z0=";
       };
     in
     ''
+      export LINDERA_BUILD_DICTIONARY_FROM_SOURCE=1
       export LINDERA_BUILD_DICTIONARY_CACHE_DIR=$TMPDIR/lindera-cache
       mkdir -p $LINDERA_BUILD_DICTIONARY_CACHE_DIR/${linderaCache}
       ${lib.concatMapStringsSep "\n" (dict: ''
@@ -81,12 +87,17 @@ buildPgrxExtension (finalAttrs: {
   # buildPgrxExtension passes cargoPgrxFlags to both `package` and `stop`, and
   # `stop` rejects packaging flags; pass them only to `package` (matching
   # upstream's nix/pg_search.nix) so cargo-pgrx 0.20 skips RPM/DEB packaging.
-  cargo-pgrx = writeShellScriptBin "cargo-pgrx" ''
-    if [ "$1" = pgrx ] && [ "$2" = package ]; then
-      set -- "$@" --no-assemble-unreleased --no-distrib-packages
-    fi
-    exec ${cargo-pgrx}/bin/cargo-pgrx "$@"
-  '';
+  # Preserve `version`: nixpkgs' buildPgrxExtension inspects cargo-pgrx.version.
+  cargo-pgrx =
+    (writeShellScriptBin "cargo-pgrx" ''
+      if [ "$1" = pgrx ] && [ "$2" = package ]; then
+        set -- "$@" --no-assemble-unreleased --no-distrib-packages
+      fi
+      exec ${cargo-pgrx}/bin/cargo-pgrx "$@"
+    '')
+    // {
+      inherit (cargo-pgrx) version;
+    };
 
   # Upstream links Linux with lld, bypassing the ld wrapper that writes the
   # RUNPATH `postFixup` checks.

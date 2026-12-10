@@ -19,10 +19,19 @@ let
     else
       builtins.head words;
 
+  isPostQuantumRecipient =
+    recipient:
+    builtins.match "^age1pq1[0-9a-z]{1952}( .*)?$" recipient != null;
+
+  isAgeRecipient =
+    recipient:
+    isPostQuantumRecipient recipient
+    || builtins.match "^age1[0-9a-z]{58}( .*)?$" recipient != null;
+
   isRecipient =
     recipient:
-    builtins.match "^(age1[0-9a-z]{58}|ssh-[A-Za-z0-9-]+ [A-Za-z0-9+/]{40,}={0,2})( .*)?$" recipient
-    != null;
+    isAgeRecipient recipient
+    || builtins.match "^ssh-[A-Za-z0-9-]+ [A-Za-z0-9+/]{40,}={0,2}( .*)?$" recipient != null;
 
   secretPolicy = config.nstdl.secrets;
 
@@ -89,6 +98,12 @@ let
       throw "nstdl secrets recoveryRecipients must use age or SSH public recipient keys"
     else if
       hasFeature "secrets" host
+      && lib.any isPostQuantumRecipient canonicalRecipients
+      && lib.any (recipient: !isPostQuantumRecipient recipient) canonicalRecipients
+    then
+      throw "nstdl secrets cannot mix post-quantum age1pq1 recipients with classic age1 or SSH recipients"
+    else if
+      hasFeature "secrets" host
       && lib.elem (canonicalRecipient host.secrets.hostPubkey) (
         map (key: canonicalRecipient key.publicKey) administratorKeys
       )
@@ -114,6 +129,10 @@ let
   administratorKeys = lib.concatMap (
     administrator: lib.attrValues administrator.keys
   ) (lib.attrValues secretPolicy.administrators);
+
+  canonicalRecipients =
+    map (key: canonicalRecipient key.publicKey) administratorKeys
+    ++ map canonicalRecipient secretPolicy.recoveryRecipients;
 
   administratorIdentities = map (key: {
     identity = key.identity;
@@ -264,6 +283,9 @@ let
         ) (lib.unique secretGroupNames);
       in
       {
+        age.identityPaths = lib.mkIf (isAgeRecipient host.secrets.hostPubkey) (
+          lib.mkDefault [ "/etc/age/host_key" ]
+        );
         age.rekey = {
           hostPubkey = host.secrets.hostPubkey;
           masterIdentities = administratorIdentities;
@@ -331,7 +353,7 @@ in
                 options = {
                   identity = mkOption {
                     type = types.coercedTo types.path toString types.nonEmptyStr;
-                    default = "~/.ssh/id_ed25519";
+                    default = "~/.config/age/keys";
                     description = "Local identity path used by the agenix-rekey command.";
                   };
                   publicKey = mkOption {

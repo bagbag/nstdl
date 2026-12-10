@@ -6,8 +6,7 @@
 
     flake-parts.url = "github:hercules-ci/flake-parts";
 
-    # Stays unstable when consumers move `nixpkgs` to a release: `pkgs.unstable`
-    # and paradedb's build tools.
+    # Stays unstable when consumers move `nixpkgs` to a release (`pkgs.unstable`).
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     home-manager = {
@@ -71,18 +70,12 @@
       # on the flake-parts module above, e.g. an application's own NixOS VM
       # test. A NixOS module rather than a package output: the feature builds
       # the extension against `config.services.postgresql.package`, and a bare
-      # package would have to guess a PostgreSQL version.
-      #
-      # Keyed so this same value can be imported both directly and, via
-      # `nstdl.profiles.nixos.paradedb` (modules/flake-parts/features/paradedb.nix),
-      # through the flake-parts module, without the two routes colliding.
-      nixosModules.paradedb = {
-        key = "nstdl#nixosModules.paradedb";
-        imports = [ (lib.modules.importApply ./modules/nixos/features/paradedb.nix { inherit inputs; }) ];
-      };
+      # package would have to guess a PostgreSQL version. A plain path, so it
+      # dedupes automatically when imported through both routes.
+      nixosModules.paradedb = ./modules/nixos/features/paradedb.nix;
 
       # Same reason: an application's VM test can run the host's object
-      # storage. A plain path, so it already dedupes like any other module.
+      # storage.
       nixosModules.garage = ./modules/nixos/features/garage.nix;
 
       # Key preparation must also work before a secrets-enabled consumer flake
@@ -99,6 +92,7 @@
               pkgs.coreutils
               pkgs.git
               pkgs.openssh
+              pkgs.rage
             ];
             text = builtins.readFile ./packages/prepare-host-key.sh;
           };

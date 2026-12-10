@@ -1,6 +1,6 @@
 # cargo-pgrx 0.20.1.
 #
-# ParadeDB 0.27.1 pins `pgrx = "=0.20.1"`, which nixpkgs does not carry yet
+# ParadeDB 0.28.0 pins `pgrx = "=0.20.1"`, which nixpkgs does not carry yet
 # (and nixpkgs' unpinned `cargo-pgrx` moves independently). Mirrors nixpkgs
 # (pkgs/development/tools/rust/cargo-pgrx); drop once nixpkgs carries a pinned
 # `cargo-pgrx_0_20_1`.

@@ -1,4 +1,3 @@
-{ inputs }:
 {
   config,
   lib,
@@ -9,12 +8,10 @@
 let
   cfg = config.services.nstdl.paradedb;
 
-  # Release branches older than 26.11 lack rustc 1.100 (ParadeDB 0.27's MSRV),
-  # so fall back to nixpkgs-unstable there while pinning cargo-pgrx to
-  # ParadeDB's exact pgrx version. The extension itself builds in the host's
-  # package set: postgres loads it next to the host's glibc.
-  unstable = inputs.nixpkgs-unstable.legacyPackages.${pkgs.stdenv.hostPlatform.system};
-  rustToolchain = pkgs.rustPackages_1_100 or unstable.rustPackages_1_100;
+  # Build the extension in the host's package set with rustc 1.100 (ParadeDB
+  # 0.28's MSRV) and a pinned cargo-pgrx: postgres loads it next to the host's
+  # glibc.
+  rustToolchain = pkgs.rustPackages_1_100;
 
   # Scoped to this evaluation rather than `nixpkgs.overlays`, which would put
   # every Rust package on the host through a different compiler.
@@ -49,11 +46,7 @@ in
 
   config = lib.mkIf cfg.enable {
     services.postgresql = {
-      # From 0.25.0 pg_search's control metadata requires pgvector.
-      extensions = ps: [
-        ps.pgvector
-        pg_search
-      ];
+      extensions = _ps: [ pg_search ];
 
       # pg_search writes its index from a background worker; unpreloaded,
       # creating a BM25 index hangs or drops the connection. No `mkDefault`:

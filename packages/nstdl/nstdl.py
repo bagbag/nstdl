@@ -148,8 +148,11 @@ AGE_ARMOR = b"-----BEGIN AGE ENCRYPTED FILE-----"
 
 def recipient_stanza(recipient: str) -> tuple[str, str | None]:
     """The header stanza encrypting to RECIPIENT, as (type, tag). SSH stanzas
-    carry the first four bytes of the key's SHA-256 as a tag; X25519 stanzas
-    carry nothing that identifies the recipient, so they compare by count."""
+    carry the first four bytes of the key's SHA-256 as a tag; post-quantum
+    mlkem768x25519 and classic X25519 stanzas carry nothing that identifies
+    the recipient, so they compare by count."""
+    if recipient.startswith("age1pq1"):
+        return ("mlkem768x25519", None)
     if recipient.startswith("age1"):
         return ("X25519", None)
     kind, key = recipient.split()[:2]
@@ -224,21 +227,30 @@ class Secrets:
 
     # -- age -----------------------------------------------------------------
 
-    def identity_args(self) -> list[str]:
+    def identity_args(self, extra_identities: list[str] | tuple[str, ...] = ()) -> list[str]:
+        extra = []
+        for raw in extra_identities:
+            expanded = os.path.expanduser(raw)
+            if not os.access(expanded, os.R_OK):
+                raise Failure(f"identity is not readable: {raw}")
+            extra.append(expanded)
         readable = [
             path
             for path in (os.path.expanduser(identity) for identity in self.manifest.identities)
             if os.access(path, os.R_OK)
         ]
+        for path in extra:
+            if path not in readable:
+                readable.append(path)
         if not readable:
             configured = ", ".join(self.manifest.identities)
             raise Failure(f"none of the configured administrator identities is readable on this machine: {configured}")
         return [arg for path in readable for arg in ("-i", path)]
 
-    def decrypt(self, item: Item) -> str:
+    def decrypt(self, item: Item, extra_identities: list[str] | tuple[str, ...] = ()) -> str:
         if not item.file.exists():
             raise Failure(f"'{item.name}' has no value yet")
-        return run(["rage", "-d", *self.identity_args(), str(item.file)])
+        return run(["rage", "-d", *self.identity_args(extra_identities), str(item.file)])
 
     def recipients_current(self, item: Item) -> bool:
         """Whether ITEM is encrypted to exactly the declared recipients, read
@@ -309,7 +321,12 @@ class Secrets:
             raise Failure(f"{label.lower()}s are empty or do not match; nothing was changed")
         return password
 
-    def generate(self, item: Item, source_value: str | None = None) -> str:
+    def generate(
+        self,
+        item: Item,
+        source_value: str | None = None,
+        extra_identities: list[str] | tuple[str, ...] = (),
+    ) -> str:
         generator = item.generator
         match generator["type"]:
             case "random":
@@ -338,7 +355,7 @@ class Secrets:
                 elif source_value is not None:
                     password = source_value
                 else:
-                    password = self.decrypt(self.manifest.items[item.source])
+                    password = self.decrypt(self.manifest.items[item.source], extra_identities)
                 if not password:
                     raise Failure(f"refusing to hash an empty password for '{item.name}'")
                 if generator["method"] == "sha512crypt":
@@ -374,13 +391,13 @@ class Secrets:
         identity = hashlib.sha256((pubkey_hash + file_hash).encode()).hexdigest()[:32]
         return Path(host["rekeyedDir"]) / f"{identity}-{item.name}.age"
 
-    def derived_matches(self, item: Item) -> bool:
+    def derived_matches(self, item: Item, extra_identities: list[str] | tuple[str, ...] = ()) -> bool:
         """Check a stored crypt hash against the declared method and the current
         source, using its own setting."""
-        stored = self.decrypt(item).strip()
+        stored = self.decrypt(item, extra_identities).strip()
         if not hash_matches_declared(stored, item.generator) or stored.count("$") < 3:
             return False
-        source_value = self.decrypt(self.manifest.items[item.source])
+        source_value = self.decrypt(self.manifest.items[item.source], extra_identities)
         if not source_value:
             return False
         setting = stored.rsplit("$", 1)[0]
@@ -437,7 +454,11 @@ class Secrets:
             print(f"{name:<{name_width}}{state:<{state_width}}{hosts}")
         return EXIT_DRIFT if check and drift else 0
 
-    def sync(self) -> int:
+    def sync(
+        self,
+        extra_identities: list[str] | tuple[str, ...] = (),
+        force_reencrypt: bool = False,
+    ) -> int:
         self.require_changes_allowed()
         for item in self.manifest.ordered():
             source = self.manifest.items[item.source] if item.source else None
@@ -446,28 +467,36 @@ class Secrets:
                     f"'{item.name}' exists but its source '{source.name}' does not; "
                     f"delete {item.file} explicitly, then run sync again"
                 )
+        # Validate explicit migration identities up front before touching anything.
+        if extra_identities:
+            self.identity_args(extra_identities)
         # Decrypted before anything is written, so a value this machine cannot
         # read stops the run with every file as it was.
+        # Anonymous age stanzas (mlkem768x25519 / X25519) compare by count only,
+        # so --reencrypt (or --identity) forces re-encryption even when the
+        # stanza count did not change.
+        force = force_reencrypt or bool(extra_identities)
         reencrypt = {}
         for item in self.manifest.ordered():
-            if item.file.exists() and not self.recipients_current(item):
+            if item.file.exists() and (force or not self.recipients_current(item)):
                 try:
-                    reencrypt[item.name] = self.decrypt(item)
+                    reencrypt[item.name] = self.decrypt(item, extra_identities)
                 except Failure:
                     raise Failure(
                         f"'{item.name}' must be re-encrypted for the declared administrators, but no "
-                        f"identity here can decrypt it; run sync where a key it is encrypted to is available"
+                        f"identity here can decrypt it; run sync where a key it is encrypted to is available "
+                        f"(or pass --identity PATH for a retired key)"
                     ) from None
         stale = {
             item.name
             for item in self.manifest.ordered()
-            if item.source and item.file.exists() and not self.derived_matches(item)
+            if item.source and item.file.exists() and not self.derived_matches(item, extra_identities)
         }
         created, repaired, reencrypted, pending, values = 0, 0, 0, [], {}
         for item in self.manifest.ordered():
             if item.file.exists():
                 if item.name in stale:
-                    self.store(item, self.generate(item), replace=True)
+                    self.store(item, self.generate(item, extra_identities=extra_identities), replace=True)
                     repaired += 1
                 elif item.name in reencrypt:
                     self.store(item, reencrypt[item.name], replace=True)
@@ -480,7 +509,7 @@ class Secrets:
             if source and source.name not in values and not source.file.exists():
                 pending.append(f"{item.name} (set {source.name})")
                 continue
-            values[item.name] = self.generate(item, values.get(item.source))
+            values[item.name] = self.generate(item, values.get(item.source), extra_identities)
             self.store(item, values[item.name], replace=False)
             created += 1
         print(f"Created {created} secret(s).", file=sys.stderr)
@@ -1079,6 +1108,7 @@ def verify_install(target: str, public: str, system: str, key_path: str, secrets
         "ssh", "-o", "HostKeyAlias=nstdl-installed",
         "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
+        "-o", "HostKeyAlgorithms=ssh-ed25519",
         "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no",
         "-o", "ControlPath=none", "-o", "ConnectTimeout=10", target,
     ]
@@ -1111,6 +1141,31 @@ def verify_install(target: str, public: str, system: str, key_path: str, secrets
     print(f"Installed {system} on {target}; SSH host key, declared mounts and secret metadata match.", file=sys.stderr)
 
 
+def stage_install_age_key(source_path: str, key_path: str, staging: Path) -> tuple[Path, str]:
+    source = Path(source_path).expanduser()
+    staged = staging / key_path.lstrip("/")
+    staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with source.open("rb") as original:
+            info = os.fstat(original.fileno())
+            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+                raise Failure(f"age host key must be a private file readable only by its owner: {source}")
+            descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as copy:
+                shutil.copyfileobj(original, copy)
+    except OSError as error:
+        raise Failure(f"cannot stage age host key {source}: {error.strerror}") from error
+    public = run(["rage-keygen", "-y", str(staged)]).strip().splitlines()
+    if len(public) != 1 or not public[0].startswith("age1"):
+        raise Failure(f"--age-host-key must contain a single unencrypted age identity: {source}")
+    return staged, public[0]
+
+
+def canonical_pubkey(recipient: str) -> str:
+    parts = recipient.split()
+    return " ".join(parts[:2]) if parts and parts[0].startswith("ssh-") else (parts[0] if parts else "")
+
+
 @dataclass(frozen=True)
 class InstallPlan:
     host: str
@@ -1122,9 +1177,17 @@ class InstallPlan:
     mounts: dict
     disk_script: str
     system: str
+    age_key_path: str | None = None
 
 
-def install_plan(manifest: Manifest, host: str, host_key: str | None, staging: Path, roots: Path) -> InstallPlan:
+def install_plan(
+    manifest: Manifest,
+    host: str,
+    host_key: str | None,
+    staging: Path,
+    roots: Path,
+    age_host_key: str | None = None,
+) -> InstallPlan:
     config = install_config_ref(host)
     devices = install_eval(config, "disko.devices.disk", "disks: builtins.mapAttrs (_: disk: disk.device) disks")
     if not isinstance(devices, dict) or not devices:
@@ -1143,16 +1206,35 @@ def install_plan(manifest: Manifest, host: str, host_key: str | None, staging: P
     declared = install_eval(
         config, "", "c: if c ? age && c.age ? rekey then c.age.rekey.hostPubkey else null",
     )
-    if declared is not None and " ".join(declared.split()[:2]) != public:
-        raise Failure(f"--host-key does not match {host}'s declared SSH host recipient")
     recipients = {
-        " ".join(assigned["pubkey"].split()[:2])
+        canonical_pubkey(assigned["pubkey"])
         for item in manifest.items.values() for assigned in item.hosts if assigned["name"] == host
     }
-    if recipients and recipients != {public}:
-        raise Failure(f"--host-key does not match {host}'s declared runtime secret recipient")
-    if recipients and key_path not in install_eval(config, "age.identityPaths"):
-        raise Failure(f"{key_path} is not a runtime age identity for {host}")
+    age_key_path = None
+    declared_age = declared is not None and canonical_pubkey(declared).startswith("age1")
+    uses_age_host_key = declared_age or any(recipient.startswith("age1") for recipient in recipients)
+    if uses_age_host_key:
+        identities = install_eval(config, "age.identityPaths")
+        age_paths = [
+            path for path in identities
+            if path.startswith("/etc/") and not path.startswith("/etc/ssh/") and ".." not in Path(path).parts
+        ]
+        if len(age_paths) != 1:
+            raise Failure(f"{host} needs exactly one non-SSH age identity path under /etc for an age hostPubkey")
+        age_key_path = age_paths[0]
+        age_source = age_host_key or f".installer-host-keys/{host}/age_host_key"
+        _, age_public = stage_install_age_key(age_source, age_key_path, staging)
+        if declared is not None and canonical_pubkey(declared) != age_public:
+            raise Failure(f"--age-host-key does not match {host}'s declared age host recipient")
+        if recipients and recipients != {age_public}:
+            raise Failure(f"--age-host-key does not match {host}'s declared runtime secret recipient")
+    else:
+        if declared is not None and canonical_pubkey(declared) != public:
+            raise Failure(f"--host-key does not match {host}'s declared SSH host recipient")
+        if recipients and recipients != {public}:
+            raise Failure(f"--host-key does not match {host}'s declared runtime secret recipient")
+        if recipients and key_path not in install_eval(config, "age.identityPaths"):
+            raise Failure(f"{key_path} is not a runtime age identity for {host}")
     secrets = install_eval(
         config, "",
         "c: if c ? age then builtins.mapAttrs (_: s: { inherit (s) path mode owner group; }) c.age.secrets else {}",
@@ -1162,7 +1244,7 @@ def install_plan(manifest: Manifest, host: str, host_key: str | None, staging: P
     disk_script = build_with_nom(["nix", "build", "--out-link", str(roots / "disko"), "--print-out-paths", f"{config}.system.build.diskoScript"])
     system = build_with_nom(["nix", "build", "--out-link", str(roots / "system"), "--print-out-paths", f"{config}.system.build.toplevel"])
     print(f"Disko: {disk_script}\nSystem: {system}\nInstalled host key: {public}", file=sys.stderr)
-    return InstallPlan(host, config, devices, key_path, public, secrets, mounts, disk_script, system)
+    return InstallPlan(host, config, devices, key_path, public, secrets, mounts, disk_script, system, age_key_path)
 
 
 def require_install_confirmation(assume_yes: bool) -> None:
@@ -1171,7 +1253,8 @@ def require_install_confirmation(assume_yes: bool) -> None:
 
 
 def install_remote_mode(manifest: Manifest, host: str, target: str, host_key: str | None, verify_target: str,
-                        bootstrap: str, kexec_image: str | None, assume_yes: bool) -> int:
+                        bootstrap: str, kexec_image: str | None, assume_yes: bool,
+                        age_host_key: str | None = None) -> int:
     require_install_confirmation(assume_yes)
     if not target.startswith("root@") or not verify_target or "@" not in verify_target:
         raise Failure("specify a root@ installer --target and an explicit user@ --verify-target")
@@ -1193,7 +1276,7 @@ def install_remote_mode(manifest: Manifest, host: str, target: str, host_key: st
         roots = Path(temporary) / "roots"
         staging.mkdir()
         roots.mkdir()
-        plan = install_plan(manifest, host, host_key, staging, roots)
+        plan = install_plan(manifest, host, host_key, staging, roots, age_host_key)
         before = install_disk_facts(target, plan.devices)
         print("Pinned nixos-anywhere does not verify SSH host keys during bootstrap, transfer or installation.", file=sys.stderr)
         print("An unintended endpoint can receive the private host key and installation data, or have a disk formatted.", file=sys.stderr)
@@ -1234,7 +1317,8 @@ def install_remote_mode(manifest: Manifest, host: str, target: str, host_key: st
     return 0
 
 
-def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assume_yes: bool) -> int:
+def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assume_yes: bool,
+                       age_host_key: str | None = None) -> int:
     require_install_confirmation(assume_yes)
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise Failure("install local must run as root on a NixOS installer")
@@ -1247,7 +1331,7 @@ def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assu
         roots = Path(temporary) / "roots"
         staging.mkdir()
         roots.mkdir()
-        plan = install_plan(manifest, host, host_key, staging, roots)
+        plan = install_plan(manifest, host, host_key, staging, roots, age_host_key)
         before = install_disk_facts(None, plan.devices)
         require_unmounted(before)
         require_empty_install_root(None)
@@ -1272,6 +1356,12 @@ def install_local_mode(manifest: Manifest, host: str, host_key: str | None, assu
             with os.fdopen(descriptor, "wb") as copy, (staging / plan.key_path.lstrip("/")).open("rb") as source:
                 shutil.copyfileobj(source, copy)
             destination.with_name(destination.name + ".pub").write_text(plan.public + "\n")
+            if plan.age_key_path is not None:
+                age_destination = Path("/mnt") / plan.age_key_path.lstrip("/")
+                age_destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                age_descriptor = os.open(age_destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(age_descriptor, "wb") as copy, (staging / plan.age_key_path.lstrip("/")).open("rb") as source:
+                    shutil.copyfileobj(source, copy)
         except OSError as error:
             raise Failure(f"cannot place the host key in /mnt after formatting: {error.strerror}") from error
         try:
@@ -1314,7 +1404,9 @@ def parser(manifest: Manifest) -> argparse.ArgumentParser:
     verbs = secret.add_subparsers(dest="verb", required=True, metavar="VERB")
     status = verbs.add_parser("status", help="declared secrets, missing values, changed recipients and pending rekeys")
     status.add_argument("--check", action="store_true", help="exit 3 when anything is missing, not re-encrypted or not rekeyed")
-    verbs.add_parser("sync", help="create every missing generated secret, re-encrypt for changed administrators, then rekey; run after any declaration change")
+    sync = verbs.add_parser("sync", help="create every missing generated secret, re-encrypt for changed administrators, then rekey; run after any declaration change")
+    sync.add_argument("-i", "--identity", action="append", default=[], metavar="PATH", help="extra identity file used only to decrypt existing secrets during recipient migration (repeatable; implies --reencrypt)")
+    sync.add_argument("--reencrypt", action="store_true", help="re-encrypt every existing secret to the declared recipients even when anonymous age stanza counts match")
     for verb, text in (
         ("set", "enter the value of an externally issued secret or a self-chosen password"),
         ("edit", "change an externally issued value in $EDITOR"),
@@ -1379,12 +1471,14 @@ def parser(manifest: Manifest) -> argparse.ArgumentParser:
     remote = modes.add_parser("remote", help="install over SSH from a controller")
     remote.add_argument("--target", required=True, help="root@ bootstrap SSH endpoint")
     remote.add_argument("--host-key", help="private Ed25519 key; defaults to .installer-host-keys/HOST/ssh_host_ed25519_key")
+    remote.add_argument("--age-host-key", help="private age host key; defaults to .installer-host-keys/HOST/age_host_key when hostPubkey is an age key")
     remote.add_argument("--verify-target", required=True, help="user@ endpoint to inspect after reboot")
     remote.add_argument("--bootstrap", required=True, choices=("kexec", "nixos-installer"), help="current state of the remote target")
     remote.add_argument("--kexec-image", help="optional immutable Nix store kexec tarball; otherwise nixos-anywhere downloads its default")
     remote.add_argument("host", metavar="HOST", help="name in nixosConfigurations")
     local = modes.add_parser("local", help="install from the NixOS installer console")
     local.add_argument("--host-key", help="private Ed25519 key; defaults to .installer-host-keys/HOST/ssh_host_ed25519_key")
+    local.add_argument("--age-host-key", help="private age host key; defaults to .installer-host-keys/HOST/age_host_key when hostPubkey is an age key")
     local.add_argument("host", metavar="HOST", help="name in nixosConfigurations")
     return root
 
@@ -1405,14 +1499,15 @@ def main(argv: list[str]) -> int:
         if args.noun == "install":
             if args.install_mode == "remote":
                 return install_remote_mode(manifest, args.host, args.target, args.host_key,
-                                           args.verify_target, args.bootstrap, args.kexec_image, args.yes)
-            return install_local_mode(manifest, args.host, args.host_key, args.yes)
+                                           args.verify_target, args.bootstrap, args.kexec_image, args.yes,
+                                           args.age_host_key)
+            return install_local_mode(manifest, args.host, args.host_key, args.yes, args.age_host_key)
         commands = Secrets(manifest, os.environ["NSTDL_AGENIX"], args.yes)
         match args.verb:
             case "status":
                 return commands.status(args.check)
             case "sync":
-                return commands.sync()
+                return commands.sync(args.identity, args.reencrypt)
             case "rekey":
                 commands.require_changes_allowed()
                 commands.rekey()

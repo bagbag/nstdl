@@ -27,7 +27,7 @@
           system = "x86_64-linux";
           role = "server";
           features = [ "developer" ];
-          systemStateVersion = "26.05";
+          systemStateVersion = "26.11";
           accounts = {
             primary = "deploy";
             users.deploy.people = [ "deploy" ];

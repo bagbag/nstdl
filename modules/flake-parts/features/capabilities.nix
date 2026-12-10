@@ -59,7 +59,7 @@ in
 {
   config.nstdl.profiles = {
     nixos = {
-      office-suite = { pkgs, ... }: { environment.systemPackages = [ pkgs.libreoffice-fresh ]; };
+      office-suite = { pkgs, ... }: { environment.systemPackages = [ pkgs.libreoffice ]; };
       ai-agent-tools = { };
       foreign-binaries = {
         programs.nix-ld.enable = true;
@@ -110,7 +110,7 @@ in
       native-development = { pkgs, ... }: { home.packages = nativeDevelopmentTools pkgs; };
       database-client = { pkgs, ... }: {
         home.packages = with pkgs; [
-          postgresql_18
+          postgresql_19
           dbeaver-bin
         ];
       };
@@ -240,7 +240,7 @@ in
         home.packages =
           with pkgs;
           fullStackTools pkgs
-          ++ [ postgresql_18 ]
+          ++ [ postgresql_19 ]
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ dbeaver-bin ];
       };
     };

@@ -78,6 +78,16 @@ in
     networking.hostName = cfg.hostName;
     environment.shells = [ pkgs.nushell ];
 
+    # Apple's /etc/ssh/crypto/apple.conf (included via 100-macos.conf) prepends
+    # classical ecdh-sha2-nistp256 ahead of mlkem768x25519-sha256 for both
+    # /usr/bin/ssh and Nix's openssh (--sysconfdir=/etc/ssh). Sorting before
+    # 100-macos.conf restores hybrid PQ key exchange first-match-wins without
+    # breaking /usr/bin/ssh (10.5p1).
+    environment.etc."ssh/ssh_config.d/00-nstdl-pq.conf".text = ''
+      Host *
+        KexAlgorithms ^mlkem768x25519-sha256,mlkem768nistp256-sha256,sntrup761x25519-sha512
+    '';
+
     users.users = lib.mkIf (cfg.user.name != null) {
       ${cfg.user.name} = {
         home = "/Users/${cfg.user.name}";

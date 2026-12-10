@@ -11,17 +11,22 @@ nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-server.conf
 direct_host_name="$(nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-direct.config.networking.hostName")"
 [[ "${direct_host_name}" == "test-direct" ]]
 server_allow_users="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.services.openssh.settings.AllowUsers")"
+server_ssh_host_keys="$(nix eval "${override[@]}" --json --apply 'keys: map (k: k.type) keys' "${fixture}#nixosConfigurations.test-server.config.services.openssh.hostKeys")"
 server_root_keys="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.users.users.root.openssh.authorizedKeys.keys")"
 server_kernel="$(nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-server.config.boot.kernelPackages.kernel.version")"
+server_default_kernel="$(nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-server.pkgs.linuxPackages.kernel.version")"
 server_systemd_boot="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.boot.loader.systemd-boot.enable")"
+server_boot_counting="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.boot.loader.systemd-boot.bootCounting.enable")"
+server_build_log_retention="$(nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-server.config.nix.buildLogRetention")"
 server_efi_mutation="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.boot.loader.efi.canTouchEfiVariables")"
 server_zram="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.zramSwap.enable")"
 server_firmware="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.hardware.enableRedistributableFirmware")"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.security.sudo.extraRules"
 qemu_guest_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.services.qemuGuest.enable")"
 [[ "${server_allow_users}" == *'"admin"'* && "${server_allow_users}" == *'"root"'* && "${server_allow_users}" == *'"deploy"'* ]]
+[[ "${server_ssh_host_keys}" == '["mldsa44-ed25519","ed25519"]' ]]
 [[ "${server_root_keys}" == *"alice"* ]]
-[[ "${server_kernel}" == 6.12* && "${server_systemd_boot}" == "true" && "${server_efi_mutation}" == "true" && "${server_zram}" == "true" && "${server_firmware}" == "false" ]]
+[[ "${server_kernel}" == "${server_default_kernel}" && "${server_systemd_boot}" == "true" && "${server_boot_counting}" == "true" && "${server_build_log_retention}" == "30d" && "${server_efi_mutation}" == "true" && "${server_zram}" == "true" && "${server_firmware}" == "false" ]]
 deploy_target="$(nix eval "${override[@]}" --raw "${fixture}#deploy.nodes.test-server.hostname")"
 deploy_user="$(nix eval "${override[@]}" --raw "${fixture}#deploy.nodes.test-server.sshUser")"
 network_addresses="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-server.config.systemd.network.networks.10-nstdl.networkConfig.Address")"
@@ -75,7 +80,9 @@ vmware_guest_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfig
 workstation_ssh_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.services.openssh.enable")"
 workstation_ssh_password_auth="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.services.openssh.settings.PasswordAuthentication")"
 workstation_podman_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.podman.enable")"
-workstation_podman_search_registries="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.containers.registries.settings.registries.search.registries")"
+workstation_podman_auto_prune="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.podman.autoPrune.enable")"
+workstation_podman_registries_settings="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.containers.registries.settings")"
+workstation_podman_shortnames="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.containers.shortnames.enable")"
 workstation_podman_policy="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.virtualisation.containers.policy")"
 workstation_nh_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.programs.nh.enable")"
 workstation_nh_clean_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.programs.nh.clean.enable")"
@@ -108,7 +115,7 @@ nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstatio
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.programs.firefox.enable"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.programs.thunderbird.enable"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.home-manager.users.tester.services.flatpak.update.auto"
-[[ "${qemu_guest_enabled}" == "true" && "${vmware_guest_enabled}" == "true" && "${workstation_ssh_enabled}" == "true" && "${workstation_ssh_password_auth}" == "false" && "${workstation_podman_enabled}" == "true" && "${workstation_podman_search_registries}" == '["docker.io","quay.io"]' && "${workstation_podman_policy}" == *'"default":[{"type":"reject"}]'* && "${workstation_podman_policy}" == *'"docker.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"quay.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"docker-daemon":{"":['* && "${workstation_nh_enabled}" == "true" && "${workstation_nh_clean_enabled}" == "true" && "${workstation_nh_clean_args}" == "--keep 5 --keep-since 14d --optimise" && "${workstation_gc_automatic}" == "false" && "${workstation_optimise_automatic}" == "false" && "${workstation_trusted_users}" == *'"tester"'* ]]
+[[ "${qemu_guest_enabled}" == "true" && "${vmware_guest_enabled}" == "true" && "${workstation_ssh_enabled}" == "true" && "${workstation_ssh_password_auth}" == "false" && "${workstation_podman_enabled}" == "true" && "${workstation_podman_auto_prune}" == "true" && "${workstation_podman_registries_settings}" == '{}' && "${workstation_podman_shortnames}" == "true" && "${workstation_podman_policy}" == *'"default":[{"type":"reject"}]'* && "${workstation_podman_policy}" == *'"docker.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"quay.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"docker-daemon":{"":['* && "${workstation_nh_enabled}" == "true" && "${workstation_nh_clean_enabled}" == "true" && "${workstation_nh_clean_args}" == "--keep 5 --keep-since 14d --optimise" && "${workstation_gc_automatic}" == "false" && "${workstation_optimise_automatic}" == "false" && "${workstation_trusted_users}" == *'"tester"'* ]]
 [[ "${workstation_console_mode}" == "max" && "${workstation_boot_limit}" == "10" && "${workstation_tmp_huge_pages}" == "within_size" && "${workstation_xkb_layout}" == "de" && "${workstation_xkb_variant}" == "nodeadkeys" && "${workstation_locale_format}" == "de_DE.UTF-8" && "${workstation_ozone}" == "1" ]]
 [[ "${workstation_intel_pstate}" == *'"intel_pstate=active"'* && "${workstation_va_driver}" == "iHD" && "${workstation_auto_cpufreq}" == "true" && "${workstation_thermald}" == "true" && "${workstation_power_profiles}" == "false" && "${workstation_intel_microcode}" == "false" ]]
 [[ "${workstation_qui_enabled}" == "true" ]]
@@ -280,6 +287,62 @@ check_invalid_host "must set deployment.targetHost" "
     }).nixosConfigurations.invalid.config.system.build.toplevel.drvPath
 "
 
+check_invalid_host "cannot mix post-quantum age1pq1 recipients with classic age1 or SSH recipients" "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    pqKey = \"age1pq1\" + flake.inputs.nixpkgs.lib.concatStrings (builtins.genList (_: \"q\") 1952);
+  in
+    (flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.secrets = {
+        administrators.alice.keys.main = {
+          identity = \"/tmp/pq\";
+          publicKey = pqKey;
+        };
+        recoveryRecipients = [ \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreoKvy4sUQE3UIOa5JjWqpDa2PE7DXSWWKwCcCgPcl\" ];
+        storage = {
+          mode = \"local\";
+          root = /tmp/rekeyed;
+        };
+      };
+      nstdl.hosts.invalid = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        systemStateVersion = \"26.11\";
+        features = [ \"secrets\" ];
+        secrets.hostPubkey = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG3v8M9d5M9Q9Y1S0V2W3X4Y5Z6a7b8c9d0e1f2g3h4i\";
+      };
+    }).nixosConfigurations.invalid.config.system.build.toplevel.drvPath
+"
+
+pq_host_identity_paths="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    pqKey = \"age1pq1\" + flake.inputs.nixpkgs.lib.concatStrings (builtins.genList (_: \"q\") 1952);
+    pqHostKey = \"age1pq1\" + flake.inputs.nixpkgs.lib.concatStrings (builtins.genList (_: \"p\") 1952);
+  in
+    (flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.secrets = {
+        administrators.alice.keys.main.publicKey = pqKey;
+        storage = {
+          mode = \"local\";
+          root = /tmp/rekeyed;
+        };
+      };
+      nstdl.hosts.pq-ok = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        systemStateVersion = \"26.11\";
+        features = [ \"secrets\" ];
+        secrets.hostPubkey = pqHostKey;
+      };
+    }).nixosConfigurations.pq-ok.config.age.identityPaths
+")"
+[[ "${pq_host_identity_paths}" == '["/etc/age/host_key"]' ]]
+
 nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-proxmox-backup.config.system.build.toplevel.drvPath"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-proxmox-backup.config.systemd.services.nstdl-proxmox-backup-system.serviceConfig.LoadCredential"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-proxmox-backup.config.systemd.timers.nstdl-proxmox-backup-system.timerConfig"
@@ -420,6 +483,8 @@ darwin_mas_xcode="$(nix eval "${override[@]}" --json "${fixture}#darwinConfigura
 for cask in coteditor firefox@developer-edition keka keepassxc linearmouse rustdesk spotify visual-studio-code whatsapp; do
   [[ "${darwin_casks}" == *"\"${cask}\""* ]]
 done
+darwin_ssh_pq_conf="$(nix eval "${override[@]}" --raw "${fixture}#darwinConfigurations.test-darwin.config.environment.etc.\"ssh/ssh_config.d/00-nstdl-pq.conf\".text")"
+[[ "${darwin_ssh_pq_conf}" == *'KexAlgorithms ^mlkem768x25519-sha256'* ]]
 [[ "${darwin_podman_packages}" == *'"podman-'* && "${darwin_podman_packages}" == *'"podman-compose-'* && "${darwin_podman_packages}" == *'"sleepless-'* && "${darwin_sudo_extra_config}" == *'tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1'* && "${darwin_casks}" == *'"codex"'* && "${darwin_casks}" == *'"claude-code@latest"'* && "${darwin_casks}" == *'"claude"'* && "${darwin_casks}" == *'"chatgpt"'* && "${darwin_casks}" == *'"discord"'* && "${darwin_home_packages}" != *'codex-'* && "${darwin_home_packages}" != *'claude-code-'* && "${darwin_brews}" == *'"batt"'* && "${darwin_activation_script}" == *'/etc/batt.json'* && "${darwin_activation_script}" == *'launchctl kickstart -k system/org.nixos.nstdl-batt'* && "${darwin_nushell_config}" == *'extern batt'* ]]
 [[ "${darwin_qui_program}" == *'nstdl-qui-launcher'* && "${darwin_qui_keepalive}" == "true" ]]
 [[ "${darwin_linux_builder_enabled}" == "true" && "${darwin_linux_builder_systems}" == '["aarch64-linux","x86_64-linux"]' && "${darwin_linux_builder_package}" == "create-builder" && "${darwin_distributed_builds}" == "true" && "${darwin_builder_substitutes}" == "true" ]]
@@ -638,16 +703,18 @@ nix eval --override-input nstdl "path:${repo_dir}" --no-write-lock-file --no-eva
 
 stable_override=(
   --override-input nstdl "path:${repo_dir}"
-  --override-input nstdl/nixpkgs github:NixOS/nixpkgs/nixos-26.05
-  --override-input nstdl/home-manager github:nix-community/home-manager/release-26.05
+  --override-input nstdl/nixpkgs github:NixOS/nixpkgs/nixos-26.11
+  --override-input nstdl/home-manager github:nix-community/home-manager/release-26.11
   --no-write-lock-file
   --no-eval-cache
 )
+nix eval "${stable_override[@]}" --raw "${fixture}#nixosConfigurations.test-server.config.system.build.toplevel.drvPath"
+nix eval "${stable_override[@]}" --raw "${fixture}#nixosConfigurations.test-workstation.config.system.build.toplevel.drvPath"
 nix eval "${stable_override[@]}" --raw "${fixture}#homeConfigurations.test-standalone.config.home.activationPackage.drvPath"
 stable_fzf_enabled="$(nix eval "${stable_override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.fzf.enable")"
 stable_nushell_enabled="$(nix eval "${stable_override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.nushell.enable")"
-stable_fzf_nushell_integration_present="$(nix eval "${stable_override[@]}" --json --apply 'fzf: fzf ? enableNushellIntegration' "${fixture}#homeConfigurations.test-standalone.config.programs.fzf")"
-[[ "${stable_fzf_enabled}" == "true" && "${stable_nushell_enabled}" == "true" && "${stable_fzf_nushell_integration_present}" == "false" ]]
+stable_fzf_nushell_integration="$(nix eval "${stable_override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.fzf.enableNushellIntegration")"
+[[ "${stable_fzf_enabled}" == "true" && "${stable_nushell_enabled}" == "true" && "${stable_fzf_nushell_integration}" == "true" ]]
 
 if nix eval --impure --expr "
   let

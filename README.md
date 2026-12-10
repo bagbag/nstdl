@@ -38,7 +38,7 @@ This is a breaking redesign. The former Snowfall and `mkFlake` APIs are gone.
           role = "server";
           virtualization = "qemu";
           features = [ "developer" ];
-          systemStateVersion = "26.05";
+          systemStateVersion = "26.11";
           accounts = {
             primary = "deploy";
             users.deploy.people = [ "deploy" ];
@@ -108,7 +108,7 @@ nstdl.hosts.laptop.accounts = {
     administrator = true;
     home = {
       enable = true;
-      stateVersion = "26.05";
+      stateVersion = "26.11";
       features = [ "workstation" "developer" "desktop-apps" ];
     };
   };
@@ -228,17 +228,18 @@ sibling until installation is verified or the operator removes them.
 
 `nstdl install` installs an already declared NixOS configuration using its
 Disko layout. Prepare and review hardware, networking, runtime secret recipient
-and ciphertext before invoking it. For a fresh installed Ed25519 SSH host key,
-run this from the consumer flake root:
+and ciphertext before invoking it. To prepare a fresh host's post-quantum age
+secret key and Ed25519 SSH install-verification key, run this from the consumer
+flake root:
 
 ```console
 ./nstdl prepare-host-key app-01
 ```
 
-The command creates `.installer-host-keys/app-01/ssh_host_ed25519_key` and its
-`.pub` sibling in a Git-ignored directory. It refuses an existing directory
-and prints the fingerprint and a `secrets.hostPubkey` assignment to paste into
-`hosts/app-01/default.nix`. If needed, it creates
+The command creates `.installer-host-keys/app-01/age_host_key` (post-quantum
+`age1pq1...`), `ssh_host_ed25519_key`, and `ssh_host_ed25519_key.pub` in a
+Git-ignored directory. It refuses an existing directory and prints both keys
+plus a `secrets.hostPubkey` assignment to paste into `hosts/app-01/default.nix`. If needed, it creates
 `.installer-host-keys/.gitignore`; include that ignore file in Git, but never
 include the key directory. The preparation package is separate from the
 secret-dependent nstdl CLI, so it can run before the new host recipient is
@@ -265,7 +266,9 @@ already booted a NixOS ISO:
 Run `local` as root on the NixOS ISO console with the consumer flake and key
 available there. It needs a Linux build or cached closures and evaluation
 inputs; a standard ISO is not automatically prepared for offline use. All forms
-default to `.installer-host-keys/HOST/ssh_host_ed25519_key`; use `--host-key PATH`
+default to `.installer-host-keys/HOST/ssh_host_ed25519_key` (and
+`.installer-host-keys/HOST/age_host_key` when `secrets.hostPubkey` is an
+`age1...` / `age1pq1...` key); use `--host-key PATH` and `--age-host-key PATH`
 when recovering an existing identity from elsewhere. They require a terminal,
 build the exact Disko script and system before formatting,
 print the selected disks, and require a typed confirmation. The kexec form also
@@ -307,15 +310,15 @@ nstdl = {
   secrets = {
     administrators.patrick.keys = {
       workstation = {
-        identity = "~/.ssh/id_ed25519";
-        publicKey = "ssh-ed25519 AAAA... patrick@workstation";
+        identity = "~/.config/age/keys";
+        publicKey = "age1pq1...";
       };
       laptop = {
-        identity = "~/.ssh/id_ed25519";
-        publicKey = "ssh-ed25519 AAAA... patrick@laptop";
+        identity = "~/.config/age/keys";
+        publicKey = "age1pq1...";
       };
     };
-    recoveryRecipients = [ "age1...offline-recovery..." ];
+    recoveryRecipients = [ "age1pq1...offline-recovery..." ];
     storage = {
       mode = "local";
       root = ./. + "/secrets/rekeyed";
@@ -343,10 +346,18 @@ nstdl = {
 
   hosts.app-01 = {
     features = [ "secrets" ];
-    secrets.hostPubkey = "ssh-ed25519 AAAA... app-01";
+    # Post-quantum age host key (auto-wires age.identityPaths to
+    # /etc/age/host_key); legacy ssh-ed25519 host keys remain supported.
+    secrets.hostPubkey = "age1pq1...";
   };
 };
 ```
+
+To migrate existing secrets from retired keys (such as `ssh-ed25519` to
+post-quantum `age1pq1...`), pass the retired private key to `sync` once:
+`./nstdl secret sync --identity ~/.ssh/id_ed25519` (implies `--reencrypt`). When
+replacing one `age1pq1...` key with another while keeping the same recipient
+count, pass `--reencrypt` so anonymous age stanzas are re-encrypted.
 
 An ACL controls runtime materialisation only; it does not make a service or
 server an encryption recipient. Keep all private keys out of Nix configuration.
@@ -378,8 +389,13 @@ world-readable store.
   recipients differ from the declared administrators (keeping each value), then
   rekeys. Run it after any change to the declarations, including a newly
   granted host or administrator key; re-encryption needs a key the values are
-  already encrypted to. SSH keys are recognised exactly; `age1` recipients
-  carry no identifying tag, so only a changed count of them is detected.
+  already encrypted to. SSH keys are recognised exactly; post-quantum `age1pq1`
+  and classic `age1` recipients carry no identifying tag, so only a changed
+  count of them is detected. Post-quantum `age1pq1` recipients (generated by
+  default by `age-keygen`/`rage-keygen`) are recommended for canonical secrets
+  and cannot be mixed with classic `age1` or SSH recipients in the same
+  canonical recipient set (age enforces label separation; per-host `hostPubkey`
+  is re-encrypted separately).
   Removing an administrator does not revoke what they could read: git history
   keeps the old files, so replace those values.
 - `./nstdl secret set ITEM` stores the first value of an externally issued
@@ -421,8 +437,9 @@ because agenix-rekey refuses to run until all exist. Use `nstdl secret`
 rather than agenix-rekey's own commands: its `generate` can replace existing
 secrets.
 
-NixOS uses systemd-boot with EFI-variable updates and zram by default. Servers
-use Linux 6.12 LTS; workstations use the latest kernel. See
+NixOS uses systemd-boot (with EFI-variable updates and Automatic Boot Assessment),
+30-day Nix build log retention, and zram by default. Servers use NixOS's default
+LTS kernel (`pkgs.linuxPackages`); workstations use the latest kernel. See
 [accounts](docs/rebuild/accounts.md) for reusable SSH identities, normal
 accounts, and optional root break-glass access.
 
@@ -467,8 +484,10 @@ adds its own with
   tooling. Supporting utilities and document authoring remain owned by
   `developer-extras` and `document-tools`; personal identities, secrets,
   editor settings, and SSH hosts stay in the consuming configuration.
-- `podman`: rootless Podman with DNS-enabled default networking and Docker Hub
-  plus Quay search registries on NixOS; on macOS it supplies `podman` and
+- `podman`: rootless Podman with DNS-enabled default networking, automatic pruning,
+  and a reject-by-default image policy allowing `docker.io` and `quay.io` (without
+  unqualified search registries; use full registry names or NixOS's curated shortnames)
+  on NixOS; on macOS it supplies `podman` and
   `podman-compose`, while the user initializes and starts the Podman VM once
   with `podman machine init` and `podman machine start`.
 - `battery-charge-limit`: on newer Apple Silicon firmware, installs the `batt`
@@ -520,8 +539,7 @@ adds its own with
   refuses unless given `--yes`. It disconnects clients of replaced databases.
 - `paradedb`: ParadeDB `pg_search`, at the version tstdl's development image
   runs rather than nixpkgs', built against the host's PostgreSQL with
-  `rustPackages_1_100` (falling back to `nixpkgs-unstable` on older branches)
-  and a pinned `cargo-pgrx`, and preloaded.
+  `rustPackages_1_100` and a pinned `cargo-pgrx`, and preloaded.
   Create it per database through `postgresql`'s `extensions`.
 - `systemd-sandbox`: `services.nstdl.systemd.services.<name>.sandbox` applies a
   deny-by-default hardening preset to an existing unit; `relax` drops
@@ -575,17 +593,16 @@ Home Manager master. A consumer using those defaults shares `nixpkgs` and
 above, so the lock holds one nixpkgs revision.
 
 nstdl hosts get `nixpkgs-unstable` as `pkgs.unstable` (`overlays.unstable`,
-also exported). `paradedb` builds with tools from it, so only ever point it at
-an unstable input.
+also exported). Only point it at an unstable input.
 
-A stable consumer must provide a matching nixpkgs and Home Manager release and
-make nstdl follow both. For example, a 26.05 consumer uses:
+A stable consumer must provide a matching nixpkgs and Home Manager release (26.11
+or newer) and make nstdl follow both. For example, a 26.11 consumer uses:
 
 ```nix
-nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
 home-manager = {
-  url = "github:nix-community/home-manager/release-26.05";
+  url = "github:nix-community/home-manager/release-26.11";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
@@ -597,17 +614,17 @@ nstdl = {
 };
 ```
 
-Its hosts then run 26.05 and take single packages from nstdl's pinned
+Its hosts then run 26.11 and take single packages from nstdl's pinned
 unstable through `pkgs.unstable`. A stable consumer that also uses unstable
 directly, say for a package or module of its own, declares the input and
 points nstdl's at it, so both resolve to one revision it updates itself:
 
 ```nix
-nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
 
 home-manager = {
-  url = "github:nix-community/home-manager/release-26.05";
+  url = "github:nix-community/home-manager/release-26.11";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
@@ -620,13 +637,8 @@ nstdl = {
 };
 ```
 
-There, `pkgs` is 26.05 and `pkgs.unstable` the consumer's own
+There, `pkgs` is 26.11 and `pkgs.unstable` the consumer's own
 `nixpkgs-unstable`, the same revision as `inputs.nixpkgs-unstable`.
-
-The developer profile supports both Home Manager channels. Features absent
-from a stable Home Manager release, such as native fzf integration for
-Nushell, are omitted while fzf, nstdl's explicit Nushell keybindings, and Atuin
-remain available.
 
 If a consumer also imports Home Manager or nix-darwin directly, declare that
 input in the consumer and make `nstdl` follow it so the lock file does not hold
@@ -656,4 +668,4 @@ bash tests/evaluate.sh
 
 It evaluates NixOS server/workstation, Darwin workstation, standalone Home
 Manager, the repository example, invalid configuration boundaries, and the
-supported unstable/master and 26.05/release-26.05 input pairs.
+supported unstable/master and 26.11/release-26.11 input pairs.
