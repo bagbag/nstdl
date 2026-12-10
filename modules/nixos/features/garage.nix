@@ -263,6 +263,7 @@ in
       inherit (cfg) package;
       settings = {
         replication_factor = 1;
+        compression_level = lib.mkDefault 5;
         rpc_bind_addr = "127.0.0.1:3901";
         rpc_public_addr = "127.0.0.1:3901";
         rpc_secret_file = "/run/credentials/garage.service/rpc-secret";
