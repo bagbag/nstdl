@@ -3,8 +3,6 @@
 let
   alphaSecret = "alpha-secret-0123456789abcdef";
   betaSecret = "beta-secret-0123456789abcdef";
-  rpcSecret = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
-  adminToken = "admin-token-0123456789abcdef";
 
   s3 =
     key: secret:
@@ -28,16 +26,9 @@ pkgs.testers.runNixOSTest {
   nodes.machine = {
     imports = [ module ];
 
-    # Test values only; a real host points these at agenix paths.
+    # Test key secrets only; rpcSecretFile and adminTokenFile default to
+    # host-local nstdl.secrets.local entries.
     environment.etc = {
-      "garage-test/rpc-secret" = {
-        text = rpcSecret;
-        mode = "0400";
-      };
-      "garage-test/admin-token" = {
-        text = adminToken;
-        mode = "0400";
-      };
       "garage-test/alpha" = {
         text = alphaSecret;
         mode = "0400";
@@ -50,8 +41,6 @@ pkgs.testers.runNixOSTest {
 
     services.nstdl.garage = {
       enable = true;
-      rpcSecretFile = "/etc/garage-test/rpc-secret";
-      adminTokenFile = "/etc/garage-test/admin-token";
       web.enable = true;
       buckets = {
         alpha.website.enable = true;
@@ -130,7 +119,7 @@ pkgs.testers.runNixOSTest {
     # beta's object quota is reached: a new object is refused, an overwrite is
     # not. The count the quota is checked against lands asynchronously, so
     # wait until it shows; the token goes into a curl config, not argv.
-    machine.succeed("""printf 'header = "Authorization: Bearer %s"\n' "$(cat /etc/garage-test/admin-token)" > /tmp/admin-curlrc""")
+    machine.succeed("""printf 'header = "Authorization: Bearer %s"\n' "$(cat /var/lib/nstdl-secrets/garage-admin-token)" > /tmp/admin-curlrc""")
     machine.wait_until_succeeds("curl -sf -K /tmp/admin-curlrc 'http://127.0.0.1:3903/v2/GetBucketInfo?globalAlias=beta' | jq -e '.objects == 1'")
     machine.fail("${beta} s3 cp /tmp/object s3://beta/other")
     machine.succeed("${beta} s3 cp /tmp/object s3://beta/object")
@@ -183,6 +172,14 @@ pkgs.testers.runNixOSTest {
     machine.succeed("${beta} s3 cp /tmp/object s3://beta/other")
     machine.succeed("${beta} s3 cp /tmp/large s3://beta/object")
 
+    # Rotating the default host-local admin token restarts garage and garage-setup cleanly.
+    old_admin_token = machine.succeed("cat /var/lib/nstdl-secrets/garage-admin-token")
+    machine.succeed("nstdl secret rotate --yes garage-admin-token")
+    new_admin_token = machine.succeed("cat /var/lib/nstdl-secrets/garage-admin-token")
+    assert new_admin_token != old_admin_token
+    machine.wait_for_unit("garage-setup.service")
+    machine.succeed("${alpha} s3 cp s3://alpha/object - | grep -qx hello")
+
     # A changed secret for an existing key ID fails loudly instead of diverging.
     machine.succeed("echo -n changed-secret-0123456789 > /etc/garage-test/alpha")
     machine.fail("systemctl restart garage-setup.service")
@@ -191,7 +188,8 @@ pkgs.testers.runNixOSTest {
     # No secret in any process environment or command line, nor in the journal.
     # The pattern comes from a file (printf is a shell builtin): as an argument,
     # grep would find it in its own command line.
-    for secret in ["${alphaSecret}", "${betaSecret}", "${rpcSecret}", "${adminToken}"]:
+    rpc_secret = machine.succeed("cat /var/lib/nstdl-secrets/garage-rpc-secret")
+    for secret in ["${alphaSecret}", "${betaSecret}", rpc_secret, new_admin_token]:
         machine.succeed(f"printf %s {secret} > /tmp/pattern")
         machine.fail("grep -qaF -f /tmp/pattern /proc/[0-9]*/environ /proc/[0-9]*/cmdline")
         machine.fail("journalctl | grep -qF -f /tmp/pattern")

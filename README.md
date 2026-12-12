@@ -436,9 +436,10 @@ alphanumeric-lowercase sized by `length` in characters, at least 80 bits,
 default 20),
 `passphrase`
 (`words` from the EFF long list, space-separated) and `password-hash` (from
-another secret or prompted; `method` yescrypt by default, or sha512crypt for
-verifiers without yescrypt such as musl's crypt on OpenWrt, at 656000 `rounds`
-unless set lower deliberately for a slow device). A changed `method` or
+another secret or prompted; `method` yescrypt by default, `sha512crypt` for
+verifiers without yescrypt such as musl's crypt on OpenWrt at 656000 `rounds`
+unless set lower deliberately for a slow device, or `argon2id` for services
+such as Stalwart). A changed `method` or
 `rounds` puts a derived hash out of sync for `sync` to redo; an entered one is
 reported for `set --replace`. A generated value is created once and never
 replaced unless its item sets `rotate = true`; keep it false for keys whose
@@ -456,11 +457,33 @@ LTS kernel (`pkgs.linuxPackages`); workstations use the latest kernel. See
 [accounts](docs/rebuild/accounts.md) for reusable SSH identities, normal
 accounts, and optional root break-glass access.
 
+On NixOS, single-host machine credentials that do not need to live in git (such
+as loopback RPC keys, admin tokens, or co-located service passwords) can be
+declared directly inside host or feature modules with `nstdl.secrets.local`:
+
+```nix
+nstdl.secrets.local.umami-app-secret = {
+  format = "hex"; # hex | base64 | base64url | alphanumeric | alphanumeric-lowercase
+  bytes = 32;
+  rotate = true;
+  restartServices = [ "umami.service" ];
+};
+services.umami.settings.APP_SECRET_FILE = config.nstdl.secrets.local.umami-app-secret.path;
+```
+
+Files are generated once atomically under `/var/lib/nstdl-secrets` (`0711`,
+default `root` `0400`, or `0440` with a generated group when `users` is set)
+before services start at boot and during live switches, and never overwritten on
+deploy. On the host, `sudo nstdl secret status [--check]` reports declared
+secrets, format drift, and orphans without printing values, and
+`sudo nstdl secret rotate [--yes] NAME` replaces a secret declaring
+`rotate = true` and runs `systemctl try-restart` on its `restartServices`.
+
 On the host itself, `nstdl` runs operator commands that features register, such
-as `sudo nstdl postgresql restore SET`; without arguments it lists the commands
-this host has. It is not the repository tool: `deploy`, `secret` and the other
-commands above stay `./nstdl` in the configuration repository. A configuration
-adds its own with
+as `sudo nstdl postgresql restore SET` or `sudo nstdl secret status`; without
+arguments it lists the commands this host has. Repository commands (`deploy`,
+`install`, and repo-encrypted `./nstdl secret`) stay with `./nstdl` in the
+configuration repository. A configuration adds its own with
 `nstdl.commands.<area>.<action> = { program = …; description = "…"; }`
 (lowercase names), run as `nstdl <area> <action> ARGS…`.
 
@@ -585,9 +608,14 @@ adds its own with
   `redirect_all` already stored on the bucket, which the admin API cannot
   clear; S3 refuses to set one, so none exists unless written by other means.
   The RPC secret, admin token and key secrets are files read as
-  systemd credentials. A key's secret is fixed once imported: Garage cannot
-  re-import a key ID even after deleting it, so a new secret needs a new key ID.
-- `secrets`: agenix plus agenix-rekey, with explicit host runtime ACLs.
+  systemd credentials. `rpcSecretFile` and `adminTokenFile` are optional and
+  default to host-local secrets (`nstdl.secrets.local.garage-{rpc-secret,admin-token}`);
+  pass explicit paths (such as agenix) to override them. A key's secret is fixed
+  once imported: Garage cannot re-import a key ID even after deleting it, so a
+  new secret needs a new key ID.
+- `secrets`: agenix plus agenix-rekey, with explicit host runtime ACLs (NixOS
+  host-local `nstdl.secrets.local` is available in `core` without requiring
+  agenix).
 
 NixOS hosts use an explicit locale policy. Its defaults are English messages,
 German regional formatting, and the German `nodeadkeys` keyboard layout across
@@ -595,8 +623,8 @@ the console, display manager, and GNOME session. Override `hosts.<name>.locale`
 when a host needs different language, formatting, or keyboard conventions.
 
 nstdl is consumed through its flake-parts module. The exceptions are
-`nixosModules.paradedb` and `nixosModules.garage`, exported for NixOS
-configurations outside it, such as an application's VM test.
+`nixosModules.paradedb`, `nixosModules.garage`, and `nixosModules.secrets`,
+exported for NixOS configurations outside it, such as an application's VM test.
 
 ## Input sharing
 

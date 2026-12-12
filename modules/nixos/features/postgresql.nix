@@ -14,9 +14,7 @@ let
   identifierType = lib.types.addCheck lib.types.nonEmptyStr (
     name: builtins.match "^[A-Za-z_][A-Za-z0-9_$]*$" name != null
   );
-  runtimePathType = lib.types.addCheck lib.types.nonEmptyStr (
-    path: lib.hasPrefix "/" path && !builtins.hasContext path
-  );
+  runtimePathType = import ../../../lib/runtime-path.nix lib;
 in
 {
   imports = [ ./postgresql-backup.nix ];

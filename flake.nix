@@ -78,6 +78,10 @@
       # storage.
       nixosModules.garage = ./modules/nixos/features/garage.nix;
 
+      # Host-local generated secrets (`nstdl.secrets.local`) for standalone
+      # NixOS configurations or VM tests.
+      nixosModules.secrets = ./modules/nixos/secrets.nix;
+
       # Key preparation must also work before a secrets-enabled consumer flake
       # has a declared recipient and can evaluate its own nstdl package.
       packages = lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
@@ -100,6 +104,10 @@
       );
 
       checks = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
+        local-secrets = import ./tests/local-secrets.nix {
+          pkgs = inputs.nixpkgs.legacyPackages.${system};
+          module = ./modules/nixos/secrets.nix;
+        };
         garage = import ./tests/garage.nix {
           pkgs = inputs.nixpkgs.legacyPackages.${system};
           module = ./modules/nixos/features/garage.nix;

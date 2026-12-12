@@ -7,6 +7,7 @@
 
 let
   cfg = config.nstdl.linuxBuilder;
+  runtimePathType = import ../../../lib/runtime-path.nix lib;
 
   # `/` in the builder VM is tmpfs, so Nix's default build directory is RAM.
   # /nix/.rw-store is the VM's only disk-backed writable filesystem.
@@ -145,7 +146,7 @@ in
         {
           options = {
             sourceFile = lib.mkOption {
-              type = lib.types.str;
+              type = runtimePathType;
               description = ''
                 Absolute path on this host holding the plaintext secret,
                 typically `config.age.secrets.<name>.path`. A string, not a Nix

@@ -104,6 +104,8 @@ workstation_thermald="$(nix eval "${override[@]}" --json "${fixture}#nixosConfig
 workstation_power_profiles="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.services.power-profiles-daemon.enable")"
 workstation_intel_microcode="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.hardware.cpu.intel.updateMicrocode")"
 workstation_qui_enabled="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.services.qui.enable")"
+workstation_qui_secret="$(nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-workstation.config.services.qui.secretFile")"
+workstation_qui_rotate="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.nstdl.secrets.local.qui-session-secret.rotate")"
 workstation_home_packages="$(nix eval "${override[@]}" --json --apply 'packages: builtins.map (package: package.name) packages' "${fixture}#nixosConfigurations.test-workstation.config.home-manager.users.tester.home.packages")"
 workstation_home_packages_unique="$(nix eval "${override[@]}" --json --apply 'packages: let names = builtins.map (package: package.name) packages; in builtins.all (name: builtins.length (builtins.filter (candidate: candidate == name) names) == 1) names' "${fixture}#nixosConfigurations.test-workstation.config.home-manager.users.tester.home.packages")"
 workstation_ghostty_settings="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstation.config.home-manager.users.tester.programs.ghostty.settings")"
@@ -118,7 +120,7 @@ nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstatio
 [[ "${qemu_guest_enabled}" == "true" && "${vmware_guest_enabled}" == "true" && "${workstation_ssh_enabled}" == "true" && "${workstation_ssh_password_auth}" == "false" && "${workstation_podman_enabled}" == "true" && "${workstation_podman_auto_prune}" == "true" && "${workstation_podman_registries_settings}" == '{}' && "${workstation_podman_shortnames}" == "true" && "${workstation_podman_policy}" == *'"default":[{"type":"reject"}]'* && "${workstation_podman_policy}" == *'"docker.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"quay.io":[{"type":"insecureAcceptAnything"}]'* && "${workstation_podman_policy}" == *'"docker-daemon":{"":['* && "${workstation_nh_enabled}" == "true" && "${workstation_nh_clean_enabled}" == "true" && "${workstation_nh_clean_args}" == "--keep 5 --keep-since 14d --optimise" && "${workstation_gc_automatic}" == "false" && "${workstation_optimise_automatic}" == "false" && "${workstation_trusted_users}" == *'"tester"'* ]]
 [[ "${workstation_console_mode}" == "max" && "${workstation_boot_limit}" == "10" && "${workstation_tmp_huge_pages}" == "within_size" && "${workstation_xkb_layout}" == "de" && "${workstation_xkb_variant}" == "nodeadkeys" && "${workstation_locale_format}" == "de_DE.UTF-8" && "${workstation_ozone}" == "1" ]]
 [[ "${workstation_intel_pstate}" == *'"intel_pstate=active"'* && "${workstation_va_driver}" == "iHD" && "${workstation_auto_cpufreq}" == "true" && "${workstation_thermald}" == "true" && "${workstation_power_profiles}" == "false" && "${workstation_intel_microcode}" == "false" ]]
-[[ "${workstation_qui_enabled}" == "true" ]]
+[[ "${workstation_qui_enabled}" == "true" && "${workstation_qui_secret}" == "/var/lib/nstdl-secrets/qui-session-secret" && "${workstation_qui_rotate}" == "false" ]]
 [[ "${workstation_ghostty_settings}" == *'"background-blur":[false]'* && "${workstation_ghostty_settings}" == *'"background-opacity":[0.9]'* && "${workstation_ghostty_settings}" == *'"scrollback-limit":[10000000]'* && "${workstation_ghostty_settings}" == *'"unfocused-split-opacity":[0.9]'* && "${workstation_ghostty_settings}" == *'"window-vsync":[true]'* ]]
 [[ "${workstation_home_packages_unique}" == "true" ]]
 [[ "${developer_fzf_nushell_integration}" == "true" ]]
@@ -571,12 +573,150 @@ nix build --impure --no-link --expr "
   let
     pkgs = (builtins.getFlake \"path:${repo_dir}\").inputs.nixpkgs.legacyPackages.${host_system};
     commands = pkgs.writeText \"commands.json\" \"{}\";
+    localSecretsManifest = pkgs.writeText \"local-secrets.json\" \"{\\\"directory\\\":\\\"/tmp\\\",\\\"items\\\":{}}\";
   in
   [
     (pkgs.callPackage ${repo_dir}/packages/nstdl-host { inherit commands; }).tests.unit
+    (pkgs.callPackage ${repo_dir}/packages/nstdl-local-secrets { manifest = localSecretsManifest; }).tests.unit
     (pkgs.callPackage ${repo_dir}/packages/nstdl-postgresql { }).tests.unit
   ]
 "
+nix eval --no-eval-cache --raw "path:${repo_dir}#checks.x86_64-linux.local-secrets.drvPath" >/dev/null
+if [[ "${host_system}" == *-linux ]]; then
+  nix build --no-eval-cache --no-link "path:${repo_dir}#checks.${host_system}.local-secrets"
+fi
+
+# Host-local secrets assertions: invalid sizing and undeclared owners fail at evaluation.
+invalid_local_secret_output="$(mktemp)"
+if nix eval --impure --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+  (flake.inputs.nixpkgs.lib.nixosSystem {
+    system = \"x86_64-linux\";
+    modules = [
+      flake.nixosModules.secrets
+      {
+        nstdl.secrets.local.bad = {
+          format = \"alphanumeric\";
+          bytes = 32;
+        };
+        boot.loader.grub.devices = [ \"nodev\" ];
+        fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+        system.stateVersion = \"25.11\";
+      }
+    ];
+  }).config.system.build.toplevel.drvPath
+" >"${invalid_local_secret_output}" 2>&1; then
+  echo "alphanumeric local secret with bytes must be rejected" >&2
+  exit 1
+fi
+grep -q 'alphanumeric is sized with length, not bytes' "${invalid_local_secret_output}"
+rm -f "${invalid_local_secret_output}"
+
+invalid_local_secret_output="$(mktemp)"
+if nix eval --impure --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+  (flake.inputs.nixpkgs.lib.nixosSystem {
+    system = \"x86_64-linux\";
+    modules = [
+      flake.nixosModules.secrets
+      {
+        nstdl.secrets.local.bad = {
+          owner = \"nonexistent-user\";
+        };
+        boot.loader.grub.devices = [ \"nodev\" ];
+        fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+        system.stateVersion = \"25.11\";
+      }
+    ];
+  }).config.system.build.toplevel.drvPath
+" >"${invalid_local_secret_output}" 2>&1; then
+  echo "local secret with undeclared owner must be rejected" >&2
+  exit 1
+fi
+grep -q "owner 'nonexistent-user' is not a declared NixOS user" "${invalid_local_secret_output}"
+rm -f "${invalid_local_secret_output}"
+
+check_invalid_local_secret() {
+  local expected_error="$1"
+  local module_body="$2"
+  local out
+  out="$(mktemp)"
+  if nix eval --impure --expr "
+    let
+      flake = builtins.getFlake \"path:${repo_dir}\";
+    in
+    (flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.secrets
+        {
+          ${module_body}
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    }).config.system.build.toplevel.drvPath
+  " >"${out}" 2>&1; then
+    echo "invalid nstdl.secrets.local must be rejected (${expected_error})" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! grep -qF "${expected_error}" "${out}"; then
+    echo "expected '${expected_error}' in nstdl.secrets.local failure" >&2
+    cat "${out}" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  rm -f "${out}"
+}
+
+check_invalid_local_secret "non-world-accessible, non-executable octal mode" '
+  nstdl.secrets.local.bad.mode = "0644";
+'
+check_invalid_local_secret "must grant group read access when users is non-empty" '
+  users.users.svc = { isSystemUser = true; group = "svc"; };
+  users.groups.svc = { };
+  nstdl.secrets.local.bad = { users = [ "svc" ]; mode = "0400"; };
+'
+check_invalid_local_secret "restartServices has no effect while rotate = false" '
+  nstdl.secrets.local.bad.restartServices = [ "foo.service" ];
+'
+check_invalid_local_secret "must be a valid systemd unit name" '
+  nstdl.secrets.local.bad = { rotate = true; restartServices = [ "--bad.service" ]; };
+'
+check_invalid_local_secret "cannot target a Type=oneshot service without RemainAfterExit = true" '
+  systemd.services.ephemeral = {
+    serviceConfig = { Type = "oneshot"; ExecStart = "/bin/true"; };
+  };
+  nstdl.secrets.local.bad = { rotate = true; restartServices = [ "ephemeral.service" ]; };
+'
+
+local_secret_warnings="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+  (flake.inputs.nixpkgs.lib.nixosSystem {
+    system = \"x86_64-linux\";
+    modules = [
+      flake.nixosModules.secrets
+      {
+        nstdl.secrets.local.typo = {
+          rotate = true;
+          restartServices = [ \"nonexistent-svc.service\" ];
+        };
+        boot.loader.grub.devices = [ \"nodev\" ];
+        fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+        system.stateVersion = \"25.11\";
+      }
+    ];
+  }).config.warnings
+")"
+[[ "${local_secret_warnings}" == *"nonexistent-svc.service"* ]]
 nix eval --no-eval-cache --raw "path:${repo_dir}#checks.x86_64-linux.postgresql-backup.drvPath" >/dev/null
 if [[ "${host_system}" == *-linux ]]; then
   nix build --no-eval-cache --no-link "path:${repo_dir}#checks.${host_system}.postgresql-backup"
@@ -658,6 +798,29 @@ if nix eval --impure --expr "
 fi
 grep -q 'website.enable requires services.nstdl.garage.web.enable' "${invalid_garage_output}"
 rm -f "${invalid_garage_output}"
+
+# Garage without explicit rpcSecretFile/adminTokenFile defaults to host-local secrets.
+garage_default_creds="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    cfg = (flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.garage
+        {
+          services.nstdl.garage.enable = true;
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    }).config;
+  in {
+    localNames = builtins.attrNames cfg.nstdl.secrets.local;
+    creds = cfg.systemd.services.garage.serviceConfig.LoadCredential;
+  }
+")"
+[[ "${garage_default_creds}" == *'"garage-admin-token"'* && "${garage_default_creds}" == *'"garage-rpc-secret"'* && "${garage_default_creds}" == *'rpc-secret:/var/lib/nstdl-secrets/garage-rpc-secret'* ]]
 
 # Without web.enable no [s3_web] section is rendered: Garage would bind it.
 garage_settings_keys="$(nix eval --impure --raw --expr "
@@ -765,6 +928,32 @@ stable_fzf_enabled="$(nix eval "${stable_override[@]}" --json "${fixture}#homeCo
 stable_nushell_enabled="$(nix eval "${stable_override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.nushell.enable")"
 stable_fzf_nushell_integration="$(nix eval "${stable_override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.fzf.enableNushellIntegration")"
 [[ "${stable_fzf_enabled}" == "true" && "${stable_nushell_enabled}" == "true" && "${stable_fzf_nushell_integration}" == "true" ]]
+
+if nix eval --impure --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+  (flake.inputs.nixpkgs.lib.nixosSystem {
+    system = \"x86_64-linux\";
+    modules = [
+      (import "${repo_dir}/modules/nixos/profiles/accounts.nix")
+      {
+        nstdl.accounts = {
+          role = \"server\";
+          users.admin = {
+            administrator = true;
+            sshKeys = [ \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForTestOnly admin@test\" ];
+            hashedPasswordFile = \"\${${repo_dir}/flake.nix}\";
+          };
+        };
+        system.stateVersion = \"25.11\";
+      }
+    ];
+  }).config.users.users.admin.hashedPasswordFile
+"; then
+  echo "store-context hashedPasswordFile must be rejected" >&2
+  exit 1
+fi
 
 if nix eval --impure --expr "
   let

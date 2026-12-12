@@ -5,6 +5,7 @@
   runCommand,
   makeWrapper,
   python3,
+  python3Packages,
   git,
   mkpasswd,
   nix-output-monitor,
@@ -32,7 +33,10 @@ let
     xkcdpass
   ];
 
-  script = writers.writePython3 "nstdl" { flakeIgnore = [ "E501" ]; } (builtins.readFile ./nstdl.py);
+  script = writers.writePython3 "nstdl" {
+    libraries = [ python3Packages.argon2-cffi ];
+    flakeIgnore = [ "E501" ];
+  } (builtins.readFile ./nstdl.py);
 in
 runCommand "nstdl"
   {
@@ -42,7 +46,7 @@ runCommand "nstdl"
       runCommand "nstdl-unit-tests"
         {
           nativeBuildInputs = [
-            python3
+            (python3.withPackages (ps: [ ps.argon2-cffi ]))
             openssh
           ]
           ++ tools;

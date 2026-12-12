@@ -36,6 +36,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+
 EXIT_FAILURE = 1
 EXIT_DRIFT = 3
 
@@ -107,13 +110,28 @@ def run(argv: list[str], *, input: str | None = None, stdout=subprocess.PIPE, en
 
 
 def hash_matches_declared(stored: str, generator: dict) -> bool:
-    """Whether a crypt hash was made with the declared method and cost."""
+    """Whether a password hash was made with the declared method and cost."""
+    if generator["method"] == "argon2id":
+        return stored.startswith("$argon2id$")
     if generator["method"] == "sha512crypt":
         # crypt writes no rounds= field for sha512crypt's default of 5000.
         if generator["rounds"] == 5000:
             return stored.startswith("$6$") and not stored.startswith("$6$rounds=")
         return stored.startswith(f"$6$rounds={generator['rounds']}$")
     return stored.startswith("$y$")
+
+
+def verify_password_hash(stored: str, password: str) -> bool:
+    """Verify PASSWORD against a stored Argon2id or crypt(3) hash."""
+    if stored.startswith("$argon2id$"):
+        try:
+            return PasswordHasher().verify(stored, password)
+        except (VerifyMismatchError, InvalidHashError):
+            return False
+    # The stored crypt hash without its final field is the setting: method, cost, salt.
+    setting = stored.rsplit("$", 1)[0]
+    candidate = run(["mkpasswd", f"--salt={setting}", "--stdin"], input=password).strip()
+    return hmac.compare_digest(candidate, stored)
 
 
 def random_value(format: str, byte_count: int | None, length: int | None) -> str:
@@ -367,6 +385,8 @@ class Secrets:
                     password = self.decrypt(self.manifest.items[item.source], extra_identities)
                 if not password:
                     raise Failure(f"refusing to hash an empty password for '{item.name}'")
+                if generator["method"] == "argon2id":
+                    return PasswordHasher().hash(password)
                 if generator["method"] == "sha512crypt":
                     method = ["--method=sha-512", f"--rounds={generator['rounds']}"]
                 else:
@@ -415,9 +435,7 @@ class Secrets:
         plain = self.decrypt(self.manifest.items[item.source], extra_identities) if source_value is None else source_value
         if not plain:
             return False
-        setting = digest.rsplit("$", 1)[0]
-        candidate = run(["mkpasswd", f"--salt={setting}", "--stdin"], input=plain).strip()
-        return hmac.compare_digest(candidate, digest)
+        return verify_password_hash(digest, plain)
 
     def status(self, check: bool) -> int:
         drift = False
@@ -606,12 +624,9 @@ class Secrets:
     def verify(self, item: Item) -> int:
         stored = self.decrypt(item).strip()
         if not stored.startswith("$") or stored.count("$") < 3:
-            raise Failure(f"'{item.name}' does not hold a crypt password hash")
+            raise Failure(f"'{item.name}' does not hold a password hash")
         password = getpass.getpass("Password to verify: ")
-        # The stored hash without its final field is the setting: method, cost, salt.
-        setting = stored.rsplit("$", 1)[0]
-        candidate = run(["mkpasswd", f"--salt={setting}", "--stdin"], input=password).strip()
-        if not hmac.compare_digest(candidate, stored):
+        if not verify_password_hash(stored, password):
             raise Failure(f"password does not match '{item.name}'")
         print(f"Password matches {item.name}.", file=sys.stderr)
         return 0

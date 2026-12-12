@@ -8,6 +8,18 @@
 let
   cfg = config.services.nstdl.garage;
 
+  rpcSecretFile =
+    if cfg.rpcSecretFile != null then
+      cfg.rpcSecretFile
+    else
+      config.nstdl.secrets.local.garage-rpc-secret.path;
+
+  adminTokenFile =
+    if cfg.adminTokenFile != null then
+      cfg.adminTokenFile
+    else
+      config.nstdl.secrets.local.garage-admin-token.path;
+
   adminApi = "http://127.0.0.1:3903";
 
   permissions = [
@@ -21,12 +33,7 @@ let
   validKeyId = id: builtins.match "[A-Za-z0-9._-]{8,}" id != null;
   validBucket = name: builtins.match "[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]" name != null;
 
-  # Rejects a string carrying store context — an interpolated Nix path, which
-  # would copy the secret into the world-readable store. Same check as
-  # postgresql.nix's `runtimePathType`.
-  runtimePathType = lib.types.addCheck lib.types.nonEmptyStr (
-    path: lib.hasPrefix "/" path && !builtins.hasContext path
-  );
+  runtimePathType = import ../../../lib/runtime-path.nix lib;
 
   credential = id: "key-${id}";
 
@@ -95,7 +102,10 @@ let
     + lib.concatMapStrings grant (lib.attrNames cfg.buckets);
 in
 {
-  imports = [ ./systemd-sandbox.nix ];
+  imports = [
+    ../secrets.nix
+    ./systemd-sandbox.nix
+  ];
 
   options.services.nstdl.garage = {
     enable = lib.mkEnableOption ''
@@ -112,13 +122,15 @@ in
     package = lib.mkPackageOption pkgs "garage_2" { };
 
     rpcSecretFile = lib.mkOption {
-      type = runtimePathType;
-      description = "File holding the RPC secret: 32 random bytes, hex-encoded. Read through systemd credentials.";
+      type = lib.types.nullOr runtimePathType;
+      default = null;
+      description = "Optional file holding the RPC secret (32 random bytes, hex-encoded). When null, nstdl generates a host-local secret at `nstdl.secrets.local.garage-rpc-secret`.";
     };
 
     adminTokenFile = lib.mkOption {
-      type = runtimePathType;
-      description = "File holding the admin API bearer token. Read through systemd credentials.";
+      type = lib.types.nullOr runtimePathType;
+      default = null;
+      description = "Optional file holding the admin API bearer token. When null, nstdl generates a host-local secret at `nstdl.secrets.local.garage-admin-token`.";
     };
 
     region = lib.mkOption {
@@ -258,6 +270,27 @@ in
       }
     ];
 
+    nstdl.secrets.local =
+      lib.optionalAttrs (cfg.rpcSecretFile == null) {
+        garage-rpc-secret = {
+          format = "hex";
+          bytes = 32;
+          rotate = true;
+          restartServices = [ "garage.service" ];
+        };
+      }
+      // lib.optionalAttrs (cfg.adminTokenFile == null) {
+        garage-admin-token = {
+          format = "hex";
+          bytes = 32;
+          rotate = true;
+          restartServices = [
+            "garage.service"
+            "garage-setup.service"
+          ];
+        };
+      };
+
     services.garage = {
       enable = true;
       inherit (cfg) package;
@@ -292,8 +325,8 @@ in
       # has moved past version 1 — growing beyond one node means dropping it.
       ExecStart = lib.mkForce "${lib.getExe cfg.package} server --single-node";
       LoadCredential = [
-        "rpc-secret:${cfg.rpcSecretFile}"
-        "admin-token:${cfg.adminTokenFile}"
+        "rpc-secret:${rpcSecretFile}"
+        "admin-token:${adminTokenFile}"
       ];
     };
 
@@ -312,7 +345,7 @@ in
         DynamicUser = true;
         RuntimeDirectory = "garage-setup";
         LoadCredential = [
-          "admin-token:${cfg.adminTokenFile}"
+          "admin-token:${adminTokenFile}"
         ]
         ++ lib.mapAttrsToList (id: key: "${credential id}:${key.secretKeyFile}") cfg.keys;
         IPAddressAllow = "localhost";

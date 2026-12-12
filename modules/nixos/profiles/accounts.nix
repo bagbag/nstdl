@@ -10,6 +10,7 @@ let
   userNames = lib.attrNames users;
   administrators = lib.attrNames (lib.filterAttrs (_: user: user.administrator) users);
   root = cfg.root;
+  runtimePathType = import ../../../lib/runtime-path.nix lib;
 in
 {
   options.nstdl.accounts = {
@@ -52,7 +53,7 @@ in
               default = false;
             };
             hashedPasswordFile = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
+              type = lib.types.nullOr runtimePathType;
               default = null;
               description = "Password-hash file, normally config.age.secrets.<name>.path.";
             };

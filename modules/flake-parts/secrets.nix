@@ -139,23 +139,7 @@ let
     pubkey = key.publicKey;
   }) administratorKeys;
 
-  # Byte formats encode random bytes for keys and tokens and are sized in
-  # `bytes` (at least 16, 128 bits). Character formats are for typed passwords,
-  # which are only attackable through a slow password hash, and are sized in
-  # `length`: at least 80 bits.
-  randomFormats = {
-    hex.sizing = "bytes";
-    base64.sizing = "bytes";
-    base64url.sizing = "bytes";
-    alphanumeric = {
-      sizing = "length";
-      minimumLength = 14;
-    };
-    alphanumeric-lowercase = {
-      sizing = "length";
-      minimumLength = 16;
-    };
-  };
+  randomFormats = import ../../lib/secret-formats.nix;
 
   validateItems =
     let
@@ -433,9 +417,10 @@ in
                       type = types.enum [
                         "yescrypt"
                         "sha512crypt"
+                        "argon2id"
                       ];
                       default = "yescrypt";
-                      description = "password-hash: the crypt method. `sha512crypt` (`$6$`) is for verifiers without yescrypt, such as musl's crypt on OpenWrt.";
+                      description = "password-hash: the hash method. `sha512crypt` (`$6$`) is for verifiers without yescrypt (such as musl on OpenWrt); `argon2id` (`$argon2id$`) is for services that verify Argon2id directly (such as Stalwart).";
                     };
                     rounds = mkOption {
                       type = types.nullOr (types.ints.between 1000 999999999);

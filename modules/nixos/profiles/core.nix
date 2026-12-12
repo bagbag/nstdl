@@ -8,7 +8,10 @@ let
   cfg = config.nstdl;
 in
 {
-  imports = [ ../commands.nix ];
+  imports = [
+    ../commands.nix
+    ../secrets.nix
+  ];
 
   options.nstdl = {
     hostName = lib.mkOption {

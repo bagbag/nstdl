@@ -33,9 +33,7 @@ let
       4096
     ]
   );
-  runtimePathType = lib.types.addCheck lib.types.nonEmptyStr (
-    path: lib.hasPrefix "/" path && !builtins.hasContext path
-  );
+  runtimePathType = import ../../../lib/runtime-path.nix lib;
   archiveType = lib.types.coercedTo lib.types.str (source: { inherit source; }) (
     lib.types.submodule {
       options = {

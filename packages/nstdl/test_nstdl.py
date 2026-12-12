@@ -268,6 +268,26 @@ class SecretCommandTest(unittest.TestCase):
         status = self.nstdl("secret", "status")
         self.assertNotRegex(status.stdout, r"admin-password-hash\s+out of sync")
 
+    def test_argon2id_hash_generates_verifies_and_repairs_on_method_change(self):
+        self.redeclare("admin-password-hash", method="argon2id", rounds=None)
+        created = self.nstdl("--yes", "secret", "sync")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        passphrase = self.decrypt("admin-password")
+        digest = self.decrypt("admin-password-hash")
+        self.assertTrue(digest.startswith("$argon2id$"), digest)
+        self.assertTrue(nstdl.verify_password_hash(digest, passphrase))
+        self.assertFalse(nstdl.verify_password_hash(digest, passphrase + "!"))
+        status = self.nstdl("secret", "status")
+        self.assertNotRegex(status.stdout, r"admin-password-hash\s+out of sync")
+
+        self.redeclare("admin-password-hash", method="yescrypt", rounds=None)
+        drifted = self.nstdl("secret", "status", "--check")
+        self.assertEqual(drifted.returncode, 3, drifted.stderr)
+        self.assertRegex(drifted.stdout, r"admin-password-hash\s+out of sync: run sync")
+        repaired = self.nstdl("--yes", "secret", "sync")
+        self.assertIn("Repaired 1 derived hash(es).", repaired.stderr)
+        self.assertTrue(self.decrypt("admin-password-hash").startswith("$y$"))
+
     def test_status_reports_an_entered_hash_whose_method_changed(self):
         # `set` prompts for a chosen password at a terminal only; store a yescrypt hash directly.
         stored = subprocess.run(
