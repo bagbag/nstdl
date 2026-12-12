@@ -494,7 +494,7 @@ configuration repository. A configuration adds its own with
 - `server`: OpenSSH and the LTS kernel.
 - `workstation`: latest kernel, GNOME, audio, Bluetooth, fonts, Flatpak, and
   desktop baseline.
-- `developer`: Nushell, Zsh, Ghostty, modern command-line tools, and the
+- `developer`: Nushell, Zsh, Ghostty, `devenv`, modern command-line tools, and the
   nix-index database.
 - Optional capabilities keep role defaults small: `foreign-binaries`,
   `container-development`, language toolchains, database and office tools,
@@ -601,7 +601,8 @@ configuration repository. A configuration adds its own with
   the declared buckets exactly; services using a bucket should require it. It never
   deletes. With `web.enable`, the web endpoint (`127.0.0.1:3902` by default)
   serves the buckets declared with `buckets.<name>.website.enable` by
-  `Host: <bucket>`; `web.rootDomain` is only the optional
+  `Host: <bucket>` or any additional global alias in `buckets.<name>.aliases`
+  (applied additively); `web.rootDomain` is only the optional
   `<bucket>.<rootDomain>` form Garage requires a value for. Website access, its
   documents and `buckets.<name>.quotas.{maxSize,maxObjects}` follow the
   declaration exactly as well. One exception: enabling a website keeps a
@@ -622,9 +623,13 @@ German regional formatting, and the German `nodeadkeys` keyboard layout across
 the console, display manager, and GNOME session. Override `hosts.<name>.locale`
 when a host needs different language, formatting, or keyboard conventions.
 
-nstdl is consumed through its flake-parts module. The exceptions are
-`nixosModules.paradedb`, `nixosModules.garage`, and `nixosModules.secrets`,
-exported for NixOS configurations outside it, such as an application's VM test.
+nstdl is consumed through its flake-parts module. The exceptions are:
+
+- `nixosModules.paradedb`, `nixosModules.garage`, and `nixosModules.secrets`,
+  exported for NixOS configurations outside it, such as an application's VM test.
+- `devenvModules.paradedb`, `devenvModules.garage`, and `lib.mkPgSearch`,
+  exported for local `devenv` environments on macOS and Linux (sharing the
+  `pg_search` builder and Garage v2 Admin API reconciler with the NixOS modules).
 
 ## Input sharing
 

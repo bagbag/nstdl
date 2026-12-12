@@ -82,6 +82,15 @@
       # NixOS configurations or VM tests.
       nixosModules.secrets = ./modules/nixos/secrets.nix;
 
+      # Reusable builders and devenv modules for local development environments
+      # outside NixOS hosts (macOS and Linux).
+      lib.mkPgSearch = import ./lib/mk-pg-search.nix;
+
+      devenvModules = {
+        paradedb = ./modules/devenv/paradedb.nix;
+        garage = ./modules/devenv/garage.nix;
+      };
+
       # Key preparation must also work before a secrets-enabled consumer flake
       # has a declared recipient and can evaluate its own nstdl package.
       packages = lib.genAttrs [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
@@ -103,26 +112,40 @@
         }
       );
 
-      checks = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
-        local-secrets = import ./tests/local-secrets.nix {
-          pkgs = inputs.nixpkgs.legacyPackages.${system};
-          module = ./modules/nixos/secrets.nix;
+      checks =
+        lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
+          local-secrets = import ./tests/local-secrets.nix {
+            pkgs = inputs.nixpkgs.legacyPackages.${system};
+            module = ./modules/nixos/secrets.nix;
+          };
+          garage = import ./tests/garage.nix {
+            pkgs = inputs.nixpkgs.legacyPackages.${system};
+            module = ./modules/nixos/features/garage.nix;
+          };
+          postgresql-backup = import ./tests/postgresql-backup.nix {
+            pkgs = inputs.nixpkgs.legacyPackages.${system};
+            module = ./modules/nixos/features/postgresql.nix;
+          };
+          paradedb = import ./tests/paradedb.nix {
+            pkgs = inputs.nixpkgs.legacyPackages.${system};
+            modules = [
+              inputs.self.nixosModules.paradedb
+              ./modules/nixos/features/postgresql.nix
+            ];
+          };
+        })
+        // {
+          aarch64-darwin =
+            let
+              pkgs = inputs.nixpkgs.legacyPackages.aarch64-darwin;
+              pgSearch = import ./lib/mk-pg-search.nix {
+                inherit pkgs;
+                postgresql = pkgs.postgresql_19;
+              };
+            in
+            {
+              pg-search = pkgs.postgresql_19.withPackages (_: [ pgSearch ]);
+            };
         };
-        garage = import ./tests/garage.nix {
-          pkgs = inputs.nixpkgs.legacyPackages.${system};
-          module = ./modules/nixos/features/garage.nix;
-        };
-        postgresql-backup = import ./tests/postgresql-backup.nix {
-          pkgs = inputs.nixpkgs.legacyPackages.${system};
-          module = ./modules/nixos/features/postgresql.nix;
-        };
-        paradedb = import ./tests/paradedb.nix {
-          pkgs = inputs.nixpkgs.legacyPackages.${system};
-          modules = [
-            inputs.self.nixosModules.paradedb
-            ./modules/nixos/features/postgresql.nix
-          ];
-        };
-      });
     };
 }

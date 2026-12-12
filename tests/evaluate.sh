@@ -126,7 +126,7 @@ nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-workstatio
 [[ "${developer_fzf_nushell_integration}" == "true" ]]
 [[ "${workstation_home_packages}" == *'signal-desktop-'* ]]
 [[ "${workstation_home_packages}" == *'7zz-'* && "${workstation_home_packages}" == *'bc-'* && "${workstation_home_packages}" == *'e2fsprogs-'* && "${workstation_home_packages}" == *'openssl-'* && "${workstation_home_packages}" == *'unzip-'* && "${workstation_home_packages}" == *'codex-'* && "${workstation_home_packages}" == *'claude-code-'* && "${workstation_home_packages}" == *'dbeaver-bin-'* && "${workstation_home_packages}" == *'typst-'* && "${workstation_home_packages}" == *'pandoc-'* && "${workstation_home_packages}" == *'imagemagick-'* && "${workstation_home_packages}" == *'pdfcpu-'* && "${workstation_home_packages}" != *'agenix-'* && "${workstation_home_packages}" != *'sysprof-'* && "${developer_home_packages}" != *'dbeaver-bin-'* ]]
-[[ "${workstation_system_packages}" == *'nodejs-'* && "${workstation_system_packages}" == *'oxlint-'* && "${workstation_system_packages}" != *'typst-'* && "${workstation_system_packages}" != *'pandoc-'* ]]
+[[ "${workstation_system_packages}" == *'devenv-'* && "${workstation_system_packages}" == *'nodejs-'* && "${workstation_system_packages}" == *'oxlint-'* && "${workstation_system_packages}" != *'typst-'* && "${workstation_system_packages}" != *'pandoc-'* ]]
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-postgresql.config.services.postgresql.ensureDatabases"
 nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-postgresql.config.services.postgresql.ensureUsers"
 postgresql_backup_timer="$(nix eval "${override[@]}" --json "${fixture}#nixosConfigurations.test-postgresql.config.systemd.timers.nstdl-postgresql-backup.timerConfig")"
@@ -537,7 +537,7 @@ for cask in coteditor firefox@developer-edition keka keepassxc linearmouse rustd
 done
 darwin_ssh_pq_conf="$(nix eval "${override[@]}" --raw "${fixture}#darwinConfigurations.test-darwin.config.environment.etc.\"ssh/ssh_config.d/00-nstdl-pq.conf\".text")"
 [[ "${darwin_ssh_pq_conf}" == *'KexAlgorithms ^mlkem768x25519-sha256'* ]]
-[[ "${darwin_podman_packages}" == *'"podman-'* && "${darwin_podman_packages}" == *'"podman-compose-'* && "${darwin_podman_packages}" == *'"sleepless-'* && "${darwin_sudo_extra_config}" == *'tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1'* && "${darwin_casks}" == *'"codex"'* && "${darwin_casks}" == *'"claude-code@latest"'* && "${darwin_casks}" == *'"claude"'* && "${darwin_casks}" == *'"chatgpt"'* && "${darwin_casks}" == *'"discord"'* && "${darwin_home_packages}" != *'codex-'* && "${darwin_home_packages}" != *'claude-code-'* && "${darwin_brews}" == *'"batt"'* && "${darwin_activation_script}" == *'/etc/batt.json'* && "${darwin_activation_script}" == *'launchctl kickstart -k system/org.nixos.nstdl-batt'* && "${darwin_nushell_config}" == *'extern batt'* ]]
+[[ "${darwin_podman_packages}" == *'"devenv-'* && "${darwin_podman_packages}" == *'"podman-'* && "${darwin_podman_packages}" == *'"podman-compose-'* && "${darwin_podman_packages}" == *'"sleepless-'* && "${darwin_sudo_extra_config}" == *'tester ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1'* && "${darwin_casks}" == *'"codex"'* && "${darwin_casks}" == *'"claude-code@latest"'* && "${darwin_casks}" == *'"claude"'* && "${darwin_casks}" == *'"chatgpt"'* && "${darwin_casks}" == *'"discord"'* && "${darwin_home_packages}" != *'codex-'* && "${darwin_home_packages}" != *'claude-code-'* && "${darwin_brews}" == *'"batt"'* && "${darwin_activation_script}" == *'/etc/batt.json'* && "${darwin_activation_script}" == *'launchctl kickstart -k system/org.nixos.nstdl-batt'* && "${darwin_nushell_config}" == *'extern batt'* ]]
 [[ "${darwin_qui_program}" == *'nstdl-qui-launcher'* && "${darwin_qui_keepalive}" == "true" ]]
 [[ "${darwin_linux_builder_enabled}" == "true" && "${darwin_linux_builder_systems}" == '["aarch64-linux","x86_64-linux"]' && "${darwin_linux_builder_package}" == "create-builder" && "${darwin_distributed_builds}" == "true" && "${darwin_builder_substitutes}" == "true" ]]
 [[ "${darwin_builder_zram}" == "true" ]]
@@ -852,6 +852,63 @@ if [[ " ${garage_settings_keys} " == *" s3_web "* || " ${garage_settings_keys} "
   echo "Garage without web.enable must render s3_api but no s3_web, got: ${garage_settings_keys}" >&2
   exit 1
 fi
+
+# Garage alias assertions: reject IPv4 aliases, invalid names, and duplicate/colliding aliases.
+check_invalid_garage_aliases() {
+  local expected_error="$1"
+  local buckets="$2"
+  local out
+  out="$(mktemp)"
+  if nix eval --impure --expr "
+    let
+      flake = builtins.getFlake \"path:${repo_dir}\";
+    in
+    (flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.garage
+        {
+          services.nstdl.garage = {
+            enable = true;
+            rpcSecretFile = \"/run/rpc\";
+            adminTokenFile = \"/run/admin\";
+            buckets = ${buckets};
+          };
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    }).config.system.build.toplevel.drvPath
+  " >"${out}" 2>&1; then
+    echo "invalid Garage aliases must be rejected" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! rg -q "${expected_error}" "${out}"; then
+    echo "invalid Garage alias failure must match '${expected_error}', got:" >&2
+    cat "${out}" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  rm -f "${out}"
+}
+
+check_invalid_garage_aliases "cannot be an IPv4 address" '{ site.aliases = [ "127.0.0.1" ]; }'
+check_invalid_garage_aliases "cannot be an IPv4 address" '{ site.aliases = [ "Invalid_Alias" ]; }'
+check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.aliases = [ "shared.local" ]; b.aliases = [ "shared.local" ]; }'
+check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.aliases = [ "b" ]; b = { }; }'
+
+# Exported devenv modules and mkPgSearch helper evaluate cleanly.
+devenv_exports="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in {
+    hasMkPgSearch = builtins.isFunction flake.lib.mkPgSearch;
+    devenvModules = builtins.attrNames flake.devenvModules;
+  }
+")"
+[[ "${devenv_exports}" == '{"devenvModules":["garage","paradedb"],"hasMkPgSearch":true}' ]]
 
 nix eval --impure --raw --expr "
   let

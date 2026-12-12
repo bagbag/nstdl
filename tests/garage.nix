@@ -43,7 +43,10 @@ pkgs.testers.runNixOSTest {
       enable = true;
       web.enable = true;
       buckets = {
-        alpha.website.enable = true;
+        alpha = {
+          website.enable = true;
+          aliases = [ "alpha.example" ];
+        };
         beta.quotas = {
           maxObjects = 1;
           maxSize = 1024;
@@ -135,6 +138,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("echo oops > /tmp/error.html")
     machine.succeed("${alpha} s3 cp /tmp/error.html s3://alpha/error.html")
     machine.succeed("[ $(${web "alpha" "/object"}) = 200 ] && grep -qx hello /tmp/body")
+    machine.succeed("[ $(${web "alpha.example" "/object"}) = 200 ] && grep -qx hello /tmp/body")
     machine.succeed("[ $(${web "alpha" "/"}) = 404 ]")
     machine.succeed("[ $(${web "alpha" "/?list-type=2"}) = 404 ] && ! grep -q -e ListBucketResult -e '<Key>' /tmp/body")
     machine.succeed("[ $(${web "beta" "/object"}) = 404 ] && ! grep -q hello /tmp/body")
@@ -143,6 +147,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl restart garage-setup.service")
     machine.succeed("${alpha} s3 cp s3://alpha/object - | grep -qx hello")
     machine.succeed("[ $(${web "alpha" "/object"}) = 200 ]")
+    machine.succeed("[ $(${web "alpha.example" "/object"}) = 200 ]")
 
     # Changed documents are applied.
     machine.succeed("${switchTo "documents"}")

@@ -133,22 +133,59 @@ buildPgrxExtension (finalAttrs: {
   # `superkmeans` (openblas feature, off macOS) links `-lopenblas`.
   buildInputs = [ zstd ] ++ lib.optionals (!stdenv.hostPlatform.isDarwin) [ openblas ];
 
+  # cargo-pgrx links with a build-directory LC_ID_DYLIB on Darwin; rewrite it
+  # before Nixpkgs's postFixup ad-hoc signing hook signs the binary.
+  preFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
+    install_name_tool -id "$out/lib/pg_search.dylib" "$out/lib/pg_search.dylib"
+  '';
+
   # The library is preloaded: one unresolvable dependency keeps postgres from
   # starting, so fail the build instead.
-  postFixup = lib.optionalString stdenv.hostPlatform.isElf ''
-    so=$out/lib/pg_search.so
-    runpath=$(patchelf --print-rpath "$so")
-    for needed in $(patchelf --print-needed "$so"); do
-      found=
-      for dir in ''${runpath//:/ }; do
-        if [ -e "$dir/$needed" ]; then found=1; break; fi
+  postFixup =
+    lib.optionalString stdenv.hostPlatform.isElf ''
+      so=$out/lib/pg_search.so
+      runpath=$(patchelf --print-rpath "$so")
+      for needed in $(patchelf --print-needed "$so"); do
+        found=
+        for dir in ''${runpath//:/ }; do
+          if [ -e "$dir/$needed" ]; then found=1; break; fi
+        done
+        if [ -z "$found" ]; then
+          echo "pg_search.so: $needed is not in its RUNPATH; postgres could not preload it" >&2
+          exit 1
+        fi
       done
-      if [ -z "$found" ]; then
-        echo "pg_search.so: $needed is not in its RUNPATH; postgres could not preload it" >&2
+    ''
+    + lib.optionalString stdenv.hostPlatform.isDarwin ''
+      dylib=$out/lib/pg_search.dylib
+      id=$(otool -D "$dylib" | tail -n +2 | head -n 1)
+      if [ "$id" != "$dylib" ]; then
+        echo "pg_search.dylib: unexpected install name '$id' (expected '$dylib')" >&2
         exit 1
       fi
-    done
-  '';
+      while IFS= read -r dep; do
+        case "$dep" in
+          "$dylib"|/usr/lib/*|/System/Library/*) ;;
+          /nix/store/*)
+            if [ ! -e "$dep" ]; then
+              echo "pg_search.dylib: missing store dependency '$dep'; postgres could not preload it" >&2
+              exit 1
+            fi
+            ;;
+          *)
+            echo "pg_search.dylib: non-portable dependency '$dep'; postgres could not preload it" >&2
+            exit 1
+            ;;
+        esac
+      done < <(otool -L "$dylib" | tail -n +2 | awk '{ print $1 }')
+      # Verify Nixpkgs's Darwin signing hook attached an ad-hoc signature after
+      # our preFixup `install_name_tool -id` rewrite (`codesign` itself is not
+      # inside the Darwin sandbox).
+      if ! otool -l "$dylib" | grep -q 'cmd LC_CODE_SIGNATURE'; then
+        echo "pg_search.dylib: missing LC_CODE_SIGNATURE after fixup" >&2
+        exit 1
+      fi
+    '';
 
   # pgrx tests try to install the extension into the postgresql store path.
   doCheck = false;

@@ -8,26 +8,10 @@
 let
   cfg = config.services.nstdl.paradedb;
 
-  # Build the extension in the host's package set with rustc 1.100 (ParadeDB
-  # 0.28's MSRV) and a pinned cargo-pgrx: postgres loads it next to the host's
-  # glibc.
-  rustToolchain = pkgs.rustPackages_1_100;
-
-  # Scoped to this evaluation rather than `nixpkgs.overlays`, which would put
-  # every Rust package on the host through a different compiler.
-  # `buildPgrxExtension` picks it up because it is `callPackage`d from this
-  # same set.
-  rustPkgs = pkgs.extend (
-    _: prev: {
-      rustPlatform = prev.makeRustPlatform { inherit (rustToolchain) cargo rustc; };
-    }
-  );
-
-  cargo-pgrx = rustPkgs.callPackage ../../../packages/cargo-pgrx.nix { };
-
-  pg_search = rustPkgs.callPackage ../../../packages/pg-search.nix {
-    inherit cargo-pgrx;
-    # Built against the host's own PostgreSQL, not the one in `rustPkgs`.
+  # Built against the host's own PostgreSQL with rustc 1.100 and pinned
+  # cargo-pgrx so postgres loads it next to the host's glibc.
+  pg_search = import ../../../lib/mk-pg-search.nix {
+    inherit pkgs;
     postgresql = config.services.postgresql.package;
   };
 in
