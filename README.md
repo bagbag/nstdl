@@ -85,8 +85,10 @@ that each configuration name is unique.
 ## Host facts and accounts
 
 Put generated hardware configuration, filesystem mounts, site-specific
-services, and exceptional networking in `extraModules`. Do not put any secret
-contents in the flake:
+services, and exceptional networking in `extraModules`. For modules shared
+across every host (or every NixOS or Darwin host) in the flake, use
+`nstdl.hostModules.{common,nixos,darwin}` — they are included right before
+each host's `extraModules`. Do not put any secret contents in the flake:
 
 ```nix
 nstdl.hosts.app-01.extraModules = [

@@ -1040,6 +1040,50 @@ nix eval --impure --raw --expr "
   }).config.system.primaryUser
 "
 
+host_modules_check="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    evaluated = flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl = {
+        hostModules = {
+          common = [
+            { nix.extraOptions = \"!include /run/agenix/nix-access-tokens\"; }
+          ];
+          nixos = [
+            { boot.kernelParams = [ \"nstdl.test=1\" ]; }
+          ];
+          darwin = [
+            { system.startup.chime = false; }
+          ];
+        };
+        hosts = {
+          linux-host = {
+            platform = \"nixos\";
+            system = \"x86_64-linux\";
+            role = \"server\";
+            systemStateVersion = \"26.11\";
+          };
+          mac-host = {
+            platform = \"darwin\";
+            system = \"aarch64-darwin\";
+            role = \"workstation\";
+            systemStateVersion = 6;
+            accounts.primary = \"tester\";
+          };
+        };
+      };
+    };
+  in
+  {
+    linuxCommon = evaluated.nixosConfigurations.linux-host.config.nix.extraOptions;
+    linuxOnly = builtins.elem \"nstdl.test=1\" evaluated.nixosConfigurations.linux-host.config.boot.kernelParams;
+    darwinCommon = evaluated.darwinConfigurations.mac-host.config.nix.extraOptions;
+    darwinOnly = evaluated.darwinConfigurations.mac-host.config.system.startup.chime;
+  }
+")"
+[[ "${host_modules_check}" == '{"darwinCommon":"!include /run/agenix/nix-access-tokens","darwinOnly":false,"linuxCommon":"!include /run/agenix/nix-access-tokens","linuxOnly":true}' ]]
+
 nix eval --override-input nstdl "path:${repo_dir}" --no-write-lock-file --no-eval-cache --raw "path:${repo_dir}/example#nixosConfigurations.demo-server.config.system.build.toplevel.drvPath"
 
 stable_override=(

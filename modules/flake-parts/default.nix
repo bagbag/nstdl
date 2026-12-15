@@ -121,6 +121,8 @@ let
       modules =
         nstdlStorage.importsFor inputs host
         ++ selectProfiles "nixos" (hostProfiles host)
+        ++ config.nstdl.hostModules.common
+        ++ config.nstdl.hostModules.nixos
         ++ host.extraModules
         ++ [
           { nixpkgs.hostPlatform = host.system; }
@@ -145,6 +147,8 @@ let
     inputs.nix-darwin.lib.darwinSystem {
       modules =
         selectProfiles "darwin" (hostProfiles host)
+        ++ config.nstdl.hostModules.common
+        ++ config.nstdl.hostModules.darwin
         ++ host.extraModules
         ++ [
           { nixpkgs.hostPlatform = host.system; }
@@ -269,6 +273,24 @@ in
         default = { };
         internal = true;
         description = "Home Manager profile contributions registered by nstdl features.";
+      };
+    };
+
+    hostModules = {
+      common = mkOption {
+        type = types.listOf types.deferredModule;
+        default = [ ];
+        description = "Modules included in every nstdl-managed NixOS and Darwin host.";
+      };
+      nixos = mkOption {
+        type = types.listOf types.deferredModule;
+        default = [ ];
+        description = "Modules included in every nstdl-managed NixOS host.";
+      };
+      darwin = mkOption {
+        type = types.listOf types.deferredModule;
+        default = [ ];
+        description = "Modules included in every nstdl-managed Darwin host.";
       };
     };
 
