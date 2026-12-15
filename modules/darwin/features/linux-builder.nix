@@ -15,13 +15,17 @@ let
 
   # hostShareDir is shared into the VM at vmShareDir under virtiofs tag
   # `certs`, the only writable host -> VM channel the builder exposes. Used as
-  # transport only; a unit in the VM copies each secret to its real path with
-  # the intended ownership. The VM runner creates hostShareDir and upstream
-  # deletes runtimeDir when the VM stops, so delivery converges on a schedule
-  # and skips while no VM is running.
+  # transport only; a unit in the VM copies each secret to its real path as
+  # 0444 root:root so auto-allocate-uids build sandboxes can read it. The VM
+  # runner creates hostShareDir and upstream deletes runtimeDir when the VM
+  # stops, so delivery converges on a schedule and skips while no VM is
+  # running.
   runtimeDir = "/run/org.nixos.linux-builder";
   hostShareDir = "${runtimeDir}/certs";
   vmShareDir = "/etc/ssl/certs";
+  validSecretName =
+    name: builtins.match "^[A-Za-z0-9][A-Za-z0-9._-]*$" name != null && name != "ca-certificates.crt";
+  sandboxSecretPaths = map (secret: secret.path) (lib.attrValues cfg.sandboxSecrets);
 in
 {
   options.nstdl.linuxBuilder.cores = lib.mkOption {
@@ -155,21 +159,9 @@ in
             };
 
             path = lib.mkOption {
-              type = lib.types.str;
+              type = runtimePathType;
               default = "/var/lib/nix-builder-credentials/${name}";
-              description = "Absolute path the secret is placed at inside the VM.";
-            };
-
-            group = lib.mkOption {
-              type = lib.types.str;
-              default = "nixbld";
-              description = "Group owning the file inside the VM. Build users need read access.";
-            };
-
-            mode = lib.mkOption {
-              type = lib.types.str;
-              default = "0440";
-              description = "Mode of the file inside the VM.";
+              description = "Absolute path the secret is placed at inside the VM (installed atomically as 0444 root:root so dynamic auto-allocate-uids sandboxes can read it; the macOS host share stays 0400 root).";
             };
           };
         }
@@ -178,6 +170,22 @@ in
   };
 
   config = {
+    assertions = [
+      {
+        assertion = lib.all validSecretName (lib.attrNames cfg.sandboxSecrets);
+        message = "nstdl.linuxBuilder.sandboxSecrets: names must be path-safe (^[A-Za-z0-9][A-Za-z0-9._-]*$) and not 'ca-certificates.crt'.";
+      }
+      {
+        assertion = lib.all (secret: !(lib.hasSuffix "/" secret.path)) (
+          lib.attrValues cfg.sandboxSecrets
+        );
+        message = "nstdl.linuxBuilder.sandboxSecrets: path must name a file, not a directory.";
+      }
+      {
+        assertion = builtins.length sandboxSecretPaths == builtins.length (lib.unique sandboxSecretPaths);
+        message = "nstdl.linuxBuilder.sandboxSecrets: every secret must use a unique target path.";
+      }
+    ];
     nix.linux-builder = {
       enable = true;
       package = pkgs.darwin.linux-builder-vz;
@@ -247,21 +255,36 @@ in
             before = [ "nix-daemon.service" ];
             # No RemainAfterExit: the timer must be able to run it again.
             serviceConfig.Type = "oneshot";
-            script = lib.concatStringsSep "\n" (
-              lib.mapAttrsToList (name: secret: ''
-                # Silent unless something changed; this runs on a timer.
-                if [ -s "${vmShareDir}/${name}" ]; then
-                  # sha256sum, not cmp: diffutils is not on the unit PATH.
-                  if [ "$(sha256sum < "${vmShareDir}/${name}")" != "$(sha256sum < "${secret.path}" 2>/dev/null)" ]; then
-                    install -D -m ${secret.mode} -o root -g ${secret.group} \
-                      "${vmShareDir}/${name}" "${secret.path}"
-                    echo "nstdl: installed sandbox secret '${name}'"
-                  fi
-                elif [ ! -e "${secret.path}" ]; then
-                  echo "nstdl: sandbox secret '${name}' has not been delivered by the host" >&2
-                fi
-              '') cfg.sandboxSecrets
-            );
+            script =
+              "set -eu\n"
+              + lib.concatStringsSep "\n" (
+                lib.mapAttrsToList (
+                  name: secret:
+                  let
+                    shareFile = lib.escapeShellArg "${vmShareDir}/${name}";
+                    targetFile = lib.escapeShellArg secret.path;
+                    targetDir = lib.escapeShellArg (builtins.dirOf secret.path);
+                    tmpFile = lib.escapeShellArg "${builtins.dirOf secret.path}/.${builtins.baseNameOf secret.path}.tmp";
+                  in
+                  ''
+                    # Silent unless something changed; this runs on a timer.
+                    if [ -s ${shareFile} ]; then
+                      # sha256sum, not cmp: diffutils is not on the unit PATH.
+                      if [ "$(sha256sum < ${shareFile})" != "$(sha256sum < ${targetFile} 2>/dev/null || true)" ]; then
+                        install -d -m 0755 -o root -g root ${targetDir}
+                        # Upstream linux-builder enables auto-allocate-uids, so build
+                        # sandboxes run under dynamic ungrouped UIDs where only `other`
+                        # read bits apply; the macOS host share remains 0400 root.
+                        install -m 0444 -o root -g root ${shareFile} ${tmpFile}
+                        mv -f ${tmpFile} ${targetFile}
+                        echo "nstdl: installed sandbox secret ${lib.escapeShellArg name}"
+                      fi
+                    elif [ ! -e ${targetFile} ]; then
+                      echo "nstdl: sandbox secret ${lib.escapeShellArg name} has not been delivered by the host" >&2
+                    fi
+                  ''
+                ) cfg.sandboxSecrets
+              );
           };
         })
       ];
@@ -272,16 +295,31 @@ in
     launchd = lib.mkIf (cfg.sandboxSecrets != { } && !cfg.bootstrap) {
       daemons.nstdl-builder-sandbox-secrets = {
         script = ''
-          [ -d ${hostShareDir} ] || exit 0
+          set -eu
+          [ -d ${lib.escapeShellArg hostShareDir} ] || exit 0
         ''
         + lib.concatStringsSep "\n" (
-          lib.mapAttrsToList (name: secret: ''
-            if [ -r "${secret.sourceFile}" ]; then
-              install -m 0400 "${secret.sourceFile}" "${hostShareDir}/${name}"
-            else
-              echo "nstdl: sandbox secret source '${secret.sourceFile}' is not readable; builder will not receive '${name}'" >&2
-            fi
-          '') cfg.sandboxSecrets
+          lib.mapAttrsToList (
+            name: secret:
+            let
+              sourceFile = lib.escapeShellArg secret.sourceFile;
+              shareFile = lib.escapeShellArg "${hostShareDir}/${name}";
+              tmpFile = lib.escapeShellArg "${hostShareDir}/.${name}.tmp";
+            in
+            ''
+              if [ -r ${sourceFile} ]; then
+                if ! ${pkgs.diffutils}/bin/cmp -s ${sourceFile} ${shareFile} 2>/dev/null; then
+                  (
+                    umask 077
+                    ${pkgs.coreutils}/bin/install -m 0400 ${sourceFile} ${tmpFile}
+                    ${pkgs.coreutils}/bin/mv -f ${tmpFile} ${shareFile}
+                  )
+                fi
+              else
+                echo "nstdl: sandbox secret source ${sourceFile} is not readable; builder will not receive ${lib.escapeShellArg name}" >&2
+              fi
+            ''
+          ) cfg.sandboxSecrets
         );
         serviceConfig = {
           RunAtLoad = true;

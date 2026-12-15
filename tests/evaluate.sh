@@ -541,6 +541,77 @@ darwin_ssh_pq_conf="$(nix eval "${override[@]}" --raw "${fixture}#darwinConfigur
 [[ "${darwin_qui_program}" == *'nstdl-qui-launcher'* && "${darwin_qui_keepalive}" == "true" ]]
 [[ "${darwin_linux_builder_enabled}" == "true" && "${darwin_linux_builder_systems}" == '["aarch64-linux","x86_64-linux"]' && "${darwin_linux_builder_package}" == "create-builder" && "${darwin_distributed_builds}" == "true" && "${darwin_builder_substitutes}" == "true" ]]
 [[ "${darwin_builder_zram}" == "true" ]]
+darwin_sandbox_secrets="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    cfg = (flake.inputs.nix-darwin.lib.darwinSystem {
+      system = \"aarch64-darwin\";
+      modules = [
+        (import \"${repo_dir}/modules/darwin/features/linux-builder.nix\")
+        {
+          nstdl.linuxBuilder.sandboxSecrets.tstdl-npm-token = {
+            sourceFile = \"/run/agenix/tstdl-npm-token\";
+            path = \"/var/lib/nix-npm-credentials/tstdl-token\";
+          };
+          system.stateVersion = 6;
+        }
+      ];
+    }).config;
+  in {
+    failedAssertions = builtins.filter (a: !a.assertion) cfg.assertions;
+    guestScript = cfg.nix.linux-builder.package.nixosConfig.systemd.services.nstdl-sandbox-secrets.script;
+    sandboxPaths = cfg.nix.linux-builder.package.nixosConfig.nix.settings.extra-sandbox-paths;
+    hostScript = cfg.launchd.daemons.nstdl-builder-sandbox-secrets.script;
+  }
+")"
+[[ "${darwin_sandbox_secrets}" == *'"failedAssertions":[]'* ]]
+[[ "${darwin_sandbox_secrets}" == *'set -eu'* && "${darwin_sandbox_secrets}" == *'install -m 0444 -o root -g root'* && "${darwin_sandbox_secrets}" == *'mv -f'* ]]
+[[ "${darwin_sandbox_secrets}" != *'0440'* && "${darwin_sandbox_secrets}" != *'nixbld'* ]]
+[[ "${darwin_sandbox_secrets}" == *'/var/lib/nix-npm-credentials/tstdl-token?'* ]]
+[[ "${darwin_sandbox_secrets}" == *'cmp -s'* && "${darwin_sandbox_secrets}" == *'install -m 0400'* ]]
+
+invalid_sandbox_secret="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    cfg = (flake.inputs.nix-darwin.lib.darwinSystem {
+      system = \"aarch64-darwin\";
+      modules = [
+        (import \"${repo_dir}/modules/darwin/features/linux-builder.nix\")
+        {
+          nstdl.linuxBuilder.sandboxSecrets = {
+            \"ca-certificates.crt\".sourceFile = \"/run/agenix/foo\";
+            dup-a = { sourceFile = \"/run/agenix/a\"; path = \"/var/lib/dup\"; };
+            dup-b = { sourceFile = \"/run/agenix/b\"; path = \"/var/lib/dup\"; };
+          };
+          system.stateVersion = 6;
+        }
+      ];
+    }).config;
+  in builtins.map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions)
+")"
+[[ "${invalid_sandbox_secret}" == *"not 'ca-certificates.crt'"* && "${invalid_sandbox_secret}" == *"unique target path"* ]]
+
+if nix eval --impure --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+  in
+  (flake.inputs.nix-darwin.lib.darwinSystem {
+    system = \"aarch64-darwin\";
+    modules = [
+      (import \"${repo_dir}/modules/darwin/features/linux-builder.nix\")
+      {
+        nstdl.linuxBuilder.sandboxSecrets.tstdl-npm-token = {
+          sourceFile = \"/run/agenix/tstdl-npm-token\";
+          mode = \"0440\";
+        };
+        system.stateVersion = 6;
+      }
+    ];
+  }).config.nstdl.linuxBuilder.sandboxSecrets.tstdl-npm-token
+" >/dev/null 2>&1; then
+  echo "removed sandboxSecrets.mode option must be rejected" >&2
+  exit 1
+fi
 nix eval "${override[@]}" --raw "${fixture}#homeConfigurations.test-standalone.config.home.username"
 nix eval "${override[@]}" --raw "${fixture}#nixosConfigurations.test-workstation.config.home-manager.users.alice.home.username"
 nix eval "${override[@]}" --json "${fixture}#homeConfigurations.test-standalone.config.programs.lazygit.enable"
