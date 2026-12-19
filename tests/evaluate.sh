@@ -650,6 +650,7 @@ nix build --impure --no-link --expr "
     (pkgs.callPackage ${repo_dir}/packages/nstdl-host { inherit commands; }).tests.unit
     (pkgs.callPackage ${repo_dir}/packages/nstdl-local-secrets { manifest = localSecretsManifest; }).tests.unit
     (pkgs.callPackage ${repo_dir}/packages/nstdl-postgresql { }).tests.unit
+    (pkgs.callPackage ${repo_dir}/packages/nstdl-stalwart { }).tests.unit
   ]
 "
 nix eval --no-eval-cache --raw "path:${repo_dir}#checks.x86_64-linux.local-secrets.drvPath" >/dev/null
@@ -969,6 +970,409 @@ check_invalid_garage_aliases "cannot be an IPv4 address" '{ site.aliases = [ "12
 check_invalid_garage_aliases "cannot be an IPv4 address" '{ site.aliases = [ "Invalid_Alias" ]; }'
 check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.aliases = [ "shared.local" ]; b.aliases = [ "shared.local" ]; }'
 check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.aliases = [ "b" ]; b = { }; }'
+
+# Stalwart feature: single-domain defaults, multi-domain behavior, bootstrap stability, and assertions.
+stalwart_single_check="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    eval = flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.stalwart
+        {
+          services.nstdl.stalwart = {
+            enable = true;
+            httpPort = 8085;
+            openFirewall = false;
+            domains.\"example.com\" = { };
+            users = {
+              \"oidc@example.com\" = {
+                description = \"OIDC user\";
+              };
+              \"webui@example.com\" = {
+                description = \"Self-service password user\";
+                managePassword = false;
+              };
+            };
+          };
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    };
+    cfg = eval.config;
+    svc = cfg.systemd.services.stalwart-provision;
+    spec = builtins.fromJSON (builtins.readFile (builtins.head svc.restartTriggers));
+  in {
+    toplevel = builtins.isString cfg.system.build.toplevel.drvPath;
+    warnings = cfg.warnings;
+    primaryDomain = cfg.services.nstdl.stalwart.primaryDomain;
+    hostname = cfg.services.nstdl.stalwart.hostname;
+    acmeEnable = cfg.services.nstdl.stalwart.acme.enable;
+    discoveryHostnames = cfg.services.nstdl.stalwart.discoveryHostnames;
+    firewallPorts = cfg.networking.firewall.allowedTCPPorts;
+    dynamicUser = svc.serviceConfig.DynamicUser;
+    runtimeDir = svc.serviceConfig.RuntimeDirectory;
+    creds = svc.serviceConfig.LoadCredential;
+    execStart = svc.serviceConfig.ExecStart;
+    timeoutStartSec = svc.serviceConfig.TimeoutStartSec;
+    wantedBy = svc.wantedBy;
+    protectSystem = svc.serviceConfig.ProtectSystem;
+    addrFamilies = svc.serviceConfig.RestrictAddressFamilies;
+    roleEnv = cfg.virtualisation.oci-containers.containers.stalwart.environment.STALWART_UPDATE_ROLE_PERMISSIONS;
+    specUsers = spec.users;
+  }
+")"
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["toplevel"] is True, d
+assert d["warnings"] == [], d["warnings"]
+assert d["primaryDomain"] == "example.com", d
+assert d["hostname"] == "mail.example.com", d
+assert d["acmeEnable"] is False, d
+assert d["discoveryHostnames"] == [
+    "mta-sts.example.com",
+    "autoconfig.example.com",
+    "autodiscover.example.com",
+    "ua-auto-config.example.com",
+], d
+assert d["firewallPorts"] == [], d
+assert d["dynamicUser"] is True, d
+assert d["runtimeDir"] == "stalwart-provision", d
+assert d["creds"] == ["provision-password:/var/lib/stalwart-provision/password"], d
+assert "provision --spec " in d["execStart"] and "http://127.0.0.1:8085" in d["execStart"], d
+assert d["timeoutStartSec"] == "5min", d
+assert set(["multi-user.target", "podman-stalwart.service"]).issubset(set(d["wantedBy"])), d
+assert d["protectSystem"] == "strict", d
+assert set(["AF_UNIX", "AF_INET", "AF_INET6"]).issubset(set(d["addrFamilies"])), d
+assert d["roleEnv"] == "true", d
+assert d["specUsers"]["oidc@example.com"]["managePassword"] is True, d["specUsers"]
+assert d["specUsers"]["webui@example.com"]["managePassword"] is False, d["specUsers"]
+' "${stalwart_single_check}"
+
+stalwart_multi_check="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    mkEval = extraUsers: flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.stalwart
+        ({ lib, ... }: {
+          options.age.secrets = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.submodule {
+              options = {
+                path = lib.mkOption { type = lib.types.str; };
+                file = lib.mkOption { type = lib.types.path; };
+              };
+            });
+            default = { };
+          };
+        })
+        {
+          age.secrets = {
+            dns-env = {
+              path = \"/run/agenix/dns-env\";
+              file = ${repo_dir}/flake.nix;
+            };
+            alice-pw = {
+              path = \"/run/agenix/alice-pw\";
+              file = ${repo_dir}/README.md;
+            };
+          };
+          services.nstdl.stalwart = {
+            enable = true;
+            primaryDomain = \"example.com\";
+            dns = {
+              provider = \"Hetzner\";
+              environmentFile = \"/run/agenix/dns-env\";
+              secretEnvVars.secret = \"HETZNER_API_TOKEN\";
+            };
+            domains = {
+              \"example.com\" = { };
+              \"manual.example\" = {
+                automaticDns = false;
+                automaticDkim = false;
+              };
+            };
+            groups.\"team@example.com\".description = \"Team\";
+            users = {
+              \"alice@example.com\" = {
+                admin = true;
+                passwordFile = \"/run/agenix/alice-pw\";
+                groups = [ \"team@example.com\" ];
+                aliases = [ \"postmaster@example.com\" ];
+              };
+            } // extraUsers;
+            search.languages = [ \"de-DE\" \"en-US\" ];
+            settings = {
+              DnsResolver = null;
+              Search.defaultLanguage = \"de-DE\";
+            };
+            extraPlan = [
+              { \"@type\" = \"update\"; object = \"Queue\"; value.maxAttempts = 10; }
+            ];
+          };
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    };
+    base = mkEval { };
+    withExtraUser = mkEval {
+      \"bob@manual.example\".description = \"Bob\";
+    };
+    baseSpecFile = builtins.head base.config.systemd.services.stalwart-provision.restartTriggers;
+    baseSpec = builtins.fromJSON (builtins.readFile baseSpecFile);
+  in {
+    toplevel = builtins.isString base.config.system.build.toplevel.drvPath;
+    warnings = base.config.warnings;
+    podmanTriggers = builtins.length base.config.systemd.services.podman-stalwart.restartTriggers;
+    provTriggers = builtins.length base.config.systemd.services.stalwart-provision.restartTriggers;
+    execStartPre = base.config.systemd.services.podman-stalwart.serviceConfig.ExecStartPre;
+    bootstrapSame = base.config.systemd.services.podman-stalwart.serviceConfig.ExecStartPre == withExtraUser.config.systemd.services.podman-stalwart.serviceConfig.ExecStartPre;
+    specChanged = baseSpecFile != builtins.head withExtraUser.config.systemd.services.stalwart-provision.restartTriggers;
+    spec = baseSpec;
+  }
+")"
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["toplevel"] is True, d
+assert d["warnings"] == [], d["warnings"]
+assert d["podmanTriggers"] == 1, d
+assert d["provTriggers"] == 3, d
+assert any("stalwart-bootstrap" in e for e in d["execStartPre"]), d["execStartPre"]
+assert d["bootstrapSame"] is True, "adding a user must not change bootstrapScript"
+assert d["specChanged"] is True, "adding a user must change stalwart-spec.json"
+plan = d["spec"]["plan"]
+objs = [op.get("object") for op in plan]
+assert "DnsResolver" not in objs, objs
+search_op = next(op for op in plan if op.get("object") == "Search")
+assert search_op["value"] == {"supportedLanguages": {"de-DE": True, "en-US": True}, "defaultLanguage": "de-DE"}, search_op
+dns_op = next(op for op in plan if op.get("object") == "DnsServer")
+assert dns_op["value"]["dns-primary"] == {
+    "@type": "Hetzner",
+    "description": "Hetzner",
+    "secret": {"@type": "EnvironmentVariable", "variableName": "HETZNER_API_TOKEN"},
+}, dns_op
+acme_op = next(op for op in plan if op.get("object") == "AcmeProvider")
+assert acme_op["value"]["acme-letsencrypt"]["challengeType"] == "Dns01", acme_op
+assert acme_op["value"]["acme-letsencrypt"]["contact"] == {"postmaster@example.com": True}, acme_op
+assert plan[-1] == {"@type": "update", "object": "Queue", "value": {"maxAttempts": 10}}, plan[-1]
+dom_op = next(op for op in plan if op.get("object") == "Domain")
+doms = {v["name"]: v for v in dom_op["value"].values()}
+assert doms["example.com"]["dnsManagement"]["@type"] == "Automatic"
+assert doms["example.com"]["certificateManagement"]["@type"] == "Automatic"
+assert "caa" not in doms["example.com"]["dnsManagement"]["publishRecords"]
+assert doms["manual.example"]["dnsManagement"]["@type"] == "Manual"
+assert doms["manual.example"]["certificateManagement"]["@type"] == "Manual"
+assert doms["manual.example"]["dkimManagement"] == {"@type": "Manual"}, doms["manual.example"]["dkimManagement"]
+' "${stalwart_multi_check}"
+
+# Flake-parts `features = [ "stalwart" ]` wires the Stalwart feature module.
+stalwart_feature_check="$(nix eval --impure --json --expr "
+  let
+    flake = builtins.getFlake \"path:${repo_dir}\";
+    evaluated = flake.inputs.flake-parts.lib.mkFlake { inputs = flake.inputs; } {
+      imports = [ flake.flakeModules.default ];
+      nstdl.hosts.mail-host = {
+        platform = \"nixos\";
+        system = \"x86_64-linux\";
+        role = \"server\";
+        features = [ \"stalwart\" ];
+        systemStateVersion = \"26.11\";
+        extraModules = [
+          {
+            services.nstdl.stalwart = {
+              enable = true;
+              domains.\"example.com\" = { };
+            };
+            boot.loader.grub.devices = [ \"nodev\" ];
+            fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          }
+        ];
+      };
+    };
+  in {
+    enabled = evaluated.nixosConfigurations.mail-host.config.services.nstdl.stalwart.enable;
+    toplevel = builtins.isString evaluated.nixosConfigurations.mail-host.config.system.build.toplevel.drvPath;
+  }
+")"
+[[ "${stalwart_feature_check}" == '{"enabled":true,"toplevel":true}' ]]
+
+check_invalid_stalwart() {
+  local expected_error="$1"
+  local module_body="$2"
+  local out
+  out="$(mktemp)"
+  if nix eval --impure --expr "
+    let
+      flake = builtins.getFlake \"path:${repo_dir}\";
+    in
+    (flake.inputs.nixpkgs.lib.nixosSystem {
+      system = \"x86_64-linux\";
+      modules = [
+        flake.nixosModules.stalwart
+        {
+          services.nstdl.stalwart.enable = true;
+          ${module_body}
+          boot.loader.grub.devices = [ \"nodev\" ];
+          fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+          system.stateVersion = \"25.11\";
+        }
+      ];
+    }).config.system.build.toplevel.drvPath
+  " >"${out}" 2>&1; then
+    echo "invalid services.nstdl.stalwart config must be rejected (${expected_error})" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  if ! grep -qF "${expected_error}" "${out}"; then
+    echo "expected '${expected_error}' in services.nstdl.stalwart failure, got:" >&2
+    cat "${out}" >&2
+    rm -f "${out}"
+    exit 1
+  fi
+  rm -f "${out}"
+}
+
+check_invalid_stalwart 'requires virtualisation.oci-containers.backend = "podman"' '
+  virtualisation.oci-containers.backend = "docker";
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'between 1 and 65535' '
+  services.nstdl.stalwart.httpPort = 0;
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must not collide with mail ports' '
+  services.nstdl.stalwart.httpPort = 465;
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must be a normalized absolute path' '
+  services.nstdl.stalwart.stateDir = "/";
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must be a normalized absolute path' '
+  services.nstdl.stalwart.stateDir = "/var/lib/stalwart/";
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must be a normalized absolute path' '
+  services.nstdl.stalwart.stateDir = "/var/lib/../stalwart";
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must be a normalized absolute path' '
+  services.nstdl.stalwart.stateDir = "/var/lib/stalwart-provision";
+  services.nstdl.stalwart.domains."example.com" = { };
+'
+check_invalid_stalwart 'must be canonical lowercase' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."Provision@example.com" = { };
+'
+check_invalid_stalwart 'reserves '\''provision@example.com'\''' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."provision@example.com" = { };
+'
+check_invalid_stalwart 'is not of type' "
+  services.nstdl.stalwart.domains.\"example.com\" = { };
+  services.nstdl.stalwart.users.\"alice@example.com\".passwordFile = \"\${${repo_dir}/flake.nix}\";
+"
+check_invalid_stalwart 'is not of type' "
+  services.nstdl.stalwart.domains.\"example.com\" = { };
+  services.nstdl.stalwart.environmentFiles = [ \"\${${repo_dir}/flake.nix}\" ];
+"
+check_invalid_stalwart 'duplicate email/alias' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."alice@example.com".aliases = [ "shared@example.com" ];
+  services.nstdl.stalwart.users."bob@example.com".aliases = [ "shared@example.com" ];
+'
+check_invalid_stalwart 'primaryDomain must be set' '
+  services.nstdl.stalwart.domains."a.example" = { };
+  services.nstdl.stalwart.domains."b.example" = { };
+'
+check_invalid_stalwart 'cannot be false on primaryDomain' '
+  services.nstdl.stalwart.domains."example.com".enable = false;
+'
+check_invalid_stalwart 'cannot target managed object' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.settings.Account = { };
+'
+check_invalid_stalwart 'cannot override defaultHostname or defaultDomainId' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.settings.SystemSettings.defaultHostname = "other.example.com";
+'
+check_invalid_stalwart 'cannot set managed key(s): credentials' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."alice@example.com".extraConfig.credentials = { };
+'
+check_invalid_stalwart 'cannot set managed key(s): roles' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."alice@example.com".extraConfig.roles = { "@type" = "Admin"; };
+'
+check_invalid_stalwart 'cannot set managed key(s): aliases' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.groups."team@example.com".extraConfig.aliases = { };
+'
+check_invalid_stalwart 'cannot set managed key(s): name' '
+  services.nstdl.stalwart.domains."example.com".extraConfig.name = "other.example";
+'
+check_invalid_stalwart 'automaticDns requires services.nstdl.stalwart.dns.provider' '
+  services.nstdl.stalwart.domains."example.com".automaticDns = true;
+'
+check_invalid_stalwart 'require services.nstdl.stalwart.dns.provider' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.dns.secretEnvVars.secret = "HETZNER_API_TOKEN";
+'
+check_invalid_stalwart 'valid POSIX environment variable names' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.dns = {
+    provider = "Hetzner";
+    secretEnvVars.secret = "not-a-valid-env=var";
+  };
+'
+check_invalid_stalwart 'dns.extraConfig cannot set managed key(s): secret' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.dns = {
+    provider = "Hetzner";
+    secretEnvVars.secret = "HETZNER_API_TOKEN";
+    extraConfig.secret = "oops";
+  };
+'
+check_invalid_stalwart 'acme.extraConfig cannot set managed key(s): contact' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.acme = {
+    enable = true;
+    challenge = "tls-alpn-01";
+    extraConfig.contact = { };
+  };
+'
+check_invalid_stalwart 'automaticTls requires services.nstdl.stalwart.acme.enable' '
+  services.nstdl.stalwart.domains."example.com".automaticTls = true;
+'
+check_invalid_stalwart 'requires automaticDns = true on that domain' '
+  services.nstdl.stalwart.dns.provider = "Hetzner";
+  services.nstdl.stalwart.domains."example.com" = {
+    automaticDns = false;
+    automaticTls = true;
+  };
+'
+check_invalid_stalwart 'publishCaa requires automaticDns = true' '
+  services.nstdl.stalwart.domains."example.com".publishCaa = true;
+'
+check_invalid_stalwart 'managePassword = false cannot be combined with passwordFile' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.users."alice@example.com" = {
+    managePassword = false;
+    passwordFile = "/run/agenix/alice-pw";
+  };
+'
+check_invalid_stalwart 'search.languages cannot be combined with' '
+  services.nstdl.stalwart.domains."example.com" = { };
+  services.nstdl.stalwart.search.languages = [ "en-US" ];
+  services.nstdl.stalwart.settings.Search.supportedLanguages."de-DE" = true;
+'
 
 # Exported devenv modules and mkPgSearch helper evaluate cleanly.
 devenv_exports="$(nix eval --impure --json --expr "

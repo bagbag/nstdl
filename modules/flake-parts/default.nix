@@ -236,6 +236,7 @@ in
     ./features/postgresql.nix
     ./features/proxmox-backup.nix
     ./features/remote-access.nix
+    ./features/stalwart.nix
     ./features/linux-builder.nix
     (import ./features/sleepless.nix { inherit inputs; })
     ./features/hardware.nix
@@ -341,6 +342,7 @@ in
                     "proxmox-backup"
                     "remote-access"
                     "secrets"
+                    "stalwart"
                     "sleepless"
                     "intel"
                     "laptop"

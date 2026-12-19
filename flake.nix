@@ -82,6 +82,10 @@
       # NixOS configurations or VM tests.
       nixosModules.secrets = ./modules/nixos/secrets.nix;
 
+      # Declarative Stalwart Mail & Collaboration Server (`services.nstdl.stalwart`)
+      # for standalone NixOS configurations or VM tests.
+      nixosModules.stalwart = ./modules/nixos/features/stalwart.nix;
+
       # Reusable builders and devenv modules for local development environments
       # outside NixOS hosts (macOS and Linux).
       lib.mkPgSearch = import ./lib/mk-pg-search.nix;

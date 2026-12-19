@@ -619,6 +619,21 @@ configuration repository. A configuration adds its own with
 - `secrets`: agenix plus agenix-rekey, with explicit host runtime ACLs (NixOS
   host-local `nstdl.secrets.local` is available in `core` without requiring
   agenix).
+- `stalwart` (NixOS): declarative Stalwart 1.3+ Mail & Collaboration Server via
+  Podman OCI container (`services.nstdl.stalwart`). Listens on mail ports
+  (`25`/`465`/`993`/`4190`) and loopback HTTP (`127.0.0.1`/`::1`, default
+  `8080`), leaving HTTP reverse-proxying and wildcard TLS to the consumer
+  (`discoveryHostnames` and `httpPort` are exposed for the proxy vhost).
+  Domains, groups, and users are upserted rather than deleted: removed users are
+  locked out (`credentials: {}`, `roles: User`, `aliases: {}`), removed groups
+  have aliases cleared, and removed domains are disabled (`enable: false`) while
+  preserving stored mailboxes. User `passwordFile` entries patch only
+  `@type == "Password"` credentials in place so user-managed 2FA (`otpUrl`),
+  passkeys, app passwords, and API keys survive deploys; setting
+  `passwordFile = null` removes only Password credentials, while
+  `managePassword = false` leaves WebUI-managed passwords untouched. Changing
+  `httpPort` or `primaryDomain` after bootstrap requires removing
+  `/var/lib/stalwart-provision/password` and restarting `podman-stalwart`.
 
 NixOS hosts use an explicit locale policy. Its defaults are English messages,
 German regional formatting, and the German `nodeadkeys` keyboard layout across
@@ -627,8 +642,9 @@ when a host needs different language, formatting, or keyboard conventions.
 
 nstdl is consumed through its flake-parts module. The exceptions are:
 
-- `nixosModules.paradedb`, `nixosModules.garage`, and `nixosModules.secrets`,
-  exported for NixOS configurations outside it, such as an application's VM test.
+- `nixosModules.paradedb`, `nixosModules.garage`, `nixosModules.secrets`, and
+  `nixosModules.stalwart`, exported for NixOS configurations outside it, such as
+  an application's VM test.
 - `devenvModules.paradedb`, `devenvModules.garage`, and `lib.mkPgSearch`,
   exported for local `devenv` environments on macOS and Linux (sharing the
   `pg_search` builder and Garage v2 Admin API reconciler with the NixOS modules).
