@@ -740,7 +740,7 @@ in
 
     image = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      default = "docker.io/stalwartlabs/stalwart:v1.3.0";
+      default = "docker.io/stalwartlabs/stalwart:v1.3.1";
       description = "OCI container image for Stalwart.";
     };
 
