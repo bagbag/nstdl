@@ -650,6 +650,7 @@ nix build --impure --no-link --expr "
     (pkgs.callPackage ${repo_dir}/packages/nstdl-host { inherit commands; }).tests.unit
     (pkgs.callPackage ${repo_dir}/packages/nstdl-local-secrets { manifest = localSecretsManifest; }).tests.unit
     (pkgs.callPackage ${repo_dir}/packages/nstdl-postgresql { }).tests.unit
+    (pkgs.callPackage ${repo_dir}/packages/nstdl-stalwart { })
     (pkgs.callPackage ${repo_dir}/packages/nstdl-stalwart { }).tests.unit
   ]
 "

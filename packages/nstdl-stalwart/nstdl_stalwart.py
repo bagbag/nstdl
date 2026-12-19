@@ -222,12 +222,9 @@ def provision(spec: dict, credentials_dir: Path, url: str, cli_binary: str, *, w
         declared_aliases_by_account[email] = {a.lower() for a in grp_cfg.get("aliases", [])}
     for email, usr_cfg in declared_users.items():
         declared_aliases_by_account[email] = {a.lower() for a in usr_cfg.get("aliases", [])}
-    all_claimed_emails = (
-        set(declared_users)
-        | set(declared_groups)
-        | {provision_user}
-        | set().union(*declared_aliases_by_account.values())
-    )
+    all_claimed_emails = set(declared_users) | set(declared_groups) | {provision_user}
+    for alias_set in declared_aliases_by_account.values():
+        all_claimed_emails |= alias_set
 
     # Step 1: Lock undeclared User/Group accounts and clear moving aliases BEFORE upsert.
     for summary in cli.query("Account"):
@@ -239,13 +236,13 @@ def provision(spec: dict, credentials_dir: Path, url: str, cli_binary: str, *, w
         acct_type = full.get("@type")
 
         if acct_type == "User" and email not in declared_users:
-            already_locked = (
-                not full.get("credentials")
-                and not full.get("aliases")
-                and not full.get("memberGroupIds")
-                and full.get("roles") == {"@type": "User"}
-                and full.get("permissions") in (None, {"@type": "Inherit"})
-            )
+            already_locked = all((
+                not full.get("credentials"),
+                not full.get("aliases"),
+                not full.get("memberGroupIds"),
+                full.get("roles") == {"@type": "User"},
+                full.get("permissions") in (None, {"@type": "Inherit"}),
+            ))
             if not already_locked:
                 cli.update(
                     "Account",
