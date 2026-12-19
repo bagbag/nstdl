@@ -973,6 +973,29 @@ check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.
 check_invalid_garage_aliases "globally unique across all declared buckets" '{ a.aliases = [ "b" ]; b = { }; }'
 
 # Stalwart feature: single-domain defaults, multi-domain behavior, bootstrap stability, and assertions.
+if [[ "${host_system}" == *-linux ]]; then
+  nix build --impure --no-link --expr "
+    let
+      flake = builtins.getFlake \"path:${repo_dir}\";
+      mkBootstrap = httpPort: (flake.inputs.nixpkgs.lib.nixosSystem {
+        system = \"${host_system}\";
+        modules = [
+          flake.nixosModules.stalwart
+          {
+            services.nstdl.stalwart = {
+              enable = true;
+              inherit httpPort;
+              domains.\"example.com\" = { };
+            };
+            boot.loader.grub.devices = [ \"nodev\" ];
+            fileSystems.\"/\" = { device = \"/dev/null\"; fsType = \"ext4\"; };
+            system.stateVersion = \"25.11\";
+          }
+        ];
+      }).config.systemd.units.\"podman-stalwart.service\".unit;
+    in [ (mkBootstrap 8080) (mkBootstrap 8085) ]
+  "
+fi
 stalwart_single_check="$(nix eval --impure --json --expr "
   let
     flake = builtins.getFlake \"path:${repo_dir}\";

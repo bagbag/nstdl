@@ -581,10 +581,14 @@ let
       if [[ -e "$state_dir/CURRENT" ]]; then
         fresh=0
         data_dir="$state_dir"
-        candidate_urls="http://127.0.0.1:${toString cfg.httpPort}"
-        if [[ "${toString cfg.httpPort}" != "8080" ]]; then
-          candidate_urls="$candidate_urls http://127.0.0.1:8080"
-        fi
+        candidate_urls=${
+          lib.escapeShellArg (
+            if cfg.httpPort == 8080 then
+              "http://127.0.0.1:8080"
+            else
+              "http://127.0.0.1:${toString cfg.httpPort} http://127.0.0.1:8080"
+          )
+        }
       else
         if [[ -n "$(ls -A "$state_dir" 2>/dev/null || true)" ]]; then
           echo "stalwart-bootstrap: refusing to initialize non-empty stateDir '$state_dir' without RocksDB CURRENT file" >&2
